@@ -1,0 +1,59 @@
+name: recruitment-client-demo
+services:
+  db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wordpress
+      MARIADB_PASSWORD: local-wordpress-db
+      MARIADB_ROOT_PASSWORD: local-root-db
+    volumes:
+      - database:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  wordpress:
+    image: wordpress:php8.3-apache
+    ports:
+      - "127.0.0.1:8080:80"
+    environment: &wordpress-env
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: local-wordpress-db
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_ENVIRONMENT_TYPE', 'local');
+        define('DISALLOW_FILE_EDIT', true);
+    volumes:
+      - site:/var/www/html
+      - ./plugin:/var/www/html/wp-content/plugins/client-demo:ro
+      - ./uploads.ini:/usr/local/etc/php/conf.d/demo-uploads.ini:ro
+    depends_on:
+      db:
+        condition: service_healthy
+  setup:
+    image: wordpress:cli-php8.3
+    user: "33:33"
+    environment:
+      <<: *wordpress-env
+      HOME: /tmp
+      WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
+      DEMO_ADMIN_USER: demo
+      DEMO_ADMIN_PASSWORD: local-demo-password
+    volumes:
+      - site:/var/www/html
+      - ./plugin:/var/www/html/wp-content/plugins/client-demo:ro
+      - ./setup.sh:/demo/setup.sh:ro
+      - ./seed.php:/demo/seed.php:ro
+      - ../wordpress/northstar-applications/form-template.txt:/demo/form-template.txt:ro
+    entrypoint: ["sh", "/demo/setup.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_started
+volumes:
+  database:
+  site:

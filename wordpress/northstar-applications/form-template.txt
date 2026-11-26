@@ -1,0 +1,10 @@
+<label>First name [text* first-name maxlength:80 autocomplete:given-name]</label>
+<label>Last name [text* last-name maxlength:80 autocomplete:family-name]</label>
+<label>Email [email* your-email maxlength:254 autocomplete:email]</label>
+<label>Role [select* role-id "product-designer" "frontend-engineer" "talent-partner"]</label>
+<label>Phone (optional) [tel your-phone maxlength:40]</label>
+<label>LinkedIn or portfolio (optional) [url portfolio]</label>
+<label>CV [file* your-cv filetypes:pdf|doc|docx limit:5mb]</label>
+<label>Message (optional) [textarea your-message maxlength:3000]</label>
+[acceptance application-consent] I agree to the processing of my application details and CV for recruitment. [/acceptance]
+[submit "Submit application"]
