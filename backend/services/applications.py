@@ -1,24 +1,21 @@
 import base64
 import binascii
-import zipfile
 import io
+import logging
 import time
 import uuid
-import logging
-
+import zipfile
 from pathlib import Path
+
 from fastapi import HTTPException
 
-
-from backend.repositories.DAL import connect, initialize
-from backend.repositories.consts import DEFAULT_ROLES, MAX_CV
+from backend.repositories.DAL import connect
+from backend.repositories.consts import MAX_CV
+from backend.services.cv import extract_text
+from backend.services.emailing import send_email
+from backend.services.settings import is_on
 
 logger = logging.getLogger(__name__)
-
-
-def roles():
-    # Stable role IDs are shared with the WordPress form; titles may change.
-    return DEFAULT_ROLES
 
 
 def validate_resume(data):
@@ -49,34 +46,139 @@ def validate_resume(data):
     return content
 
 
+def deliver(message_id, to, subject, body):
+    """Send one message by email. The message is only marked failed if SMTP is configured and breaks."""
+    try:
+        send_email(to, subject, body)
+        return True
+    except Exception as exc:
+        # Log the exception class only, never applicant data or SMTP secrets.
+        logger.warning("Email delivery failed (%s)", type(exc).__name__)
+        with connect() as db:
+            db.execute("UPDATE messages SET status='failed', sent_at=NULL WHERE id=?", (message_id,))
+        return False
+
+
 def create_application(data):
-    if data.role_id not in roles():
-        raise HTTPException(422, "This role is not accepting applications")
     content = validate_resume(data)
     email = str(data.email).lower()
-    applicant_id = str(uuid.uuid4())
     now = time.time()
+    application_id = str(uuid.uuid4())
+    ack_id = str(uuid.uuid4())
     with connect() as db:
-        # SQLite's write lock and unique constraint also cover concurrent retries.
+        # SQLite's write lock and unique constraints also cover concurrent retries.
         db.execute("BEGIN IMMEDIATE")
-        existing = db.execute(
-            "SELECT id FROM applicants WHERE email=? AND role_id=?", (email, data.role_id)).fetchone()
+        job = db.execute("SELECT title FROM job_postings WHERE id=? AND status='open'", (data.role_id,)).fetchone()
+        if not job:
+            raise HTTPException(422, "This role is not accepting applications")
+        applicant = db.execute("SELECT id FROM applicants WHERE email=?", (email,)).fetchone()
+        if applicant:
+            applicant_id = applicant["id"]
+        else:
+            applicant_id = str(uuid.uuid4())
+            db.execute("INSERT INTO applicants(id, first_name, last_name, email, phone, created_at) VALUES (?,?,?,?,?,?)",
+                       (applicant_id, data.first_name, data.last_name, email, data.phone, now))
+        existing = db.execute("SELECT id FROM applications WHERE applicant_id=? AND job_posting_id=?",
+                              (applicant_id, data.role_id)).fetchone()
         if existing:
-            acknowledgment = db.execute(
-                "SELECT state FROM acknowledgments WHERE applicant_id=?", (existing["id"],)).fetchone()
-            return {"status": "duplicate", "applicant_id": existing["id"], "acknowledgment": acknowledgment["state"]}
-        db.execute("INSERT INTO applicants VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (
-            applicant_id, email, data.role_id, data.first_name, data.last_name, data.phone,
-            str(data.portfolio) if data.portfolio else None, data.message, data.source,
-            now, now, data.resume_name, content,
-        ))
-        db.execute(
-            "INSERT INTO acknowledgments(applicant_id) VALUES (?)", (applicant_id,))
-    return {"status": "created", "applicant_id": applicant_id, "acknowledgment": "pending"}
+            return {"status": "duplicate", "applicant_id": applicant_id, "application_id": existing["id"], "acknowledgment": "sent"}
+        # The application is saved first. The AI draft happens later, so an AI outage never loses an application.
+        db.execute("""INSERT INTO applications(id, applicant_id, job_posting_id, cv_name, cv_file, cv_text, message,
+                      portfolio, consent_at, source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
+            application_id, applicant_id, data.role_id, data.resume_name, content,
+            extract_text(data.resume_name, content), data.message,
+            str(data.portfolio) if data.portfolio else None, now, data.source, now))
+        subject = "We received your application"
+        body = ("Hi " + data.first_name + ",\n\nThank you for applying for " + job["title"] +
+                ". We received your application. Our team will review it and contact you if there is a next step.\n\n"
+                "Application reference: " + application_id + "\n")
+        db.execute("""INSERT INTO messages(id, application_id, direction, type, subject, body, status, created_at, sent_at)
+                      VALUES (?,?,?,?,?,?,?,?,?)""", (ack_id, application_id, "out", "ack", subject, body, "sent", now, now))
+    # A fixed template, not AI: the applicant gets a confirmation even when the AI is off.
+    deliver(ack_id, email, subject, body)
+    return {"status": "created", "applicant_id": applicant_id, "application_id": application_id, "acknowledgment": "sent"}
 
 
 def get_applications():
     with connect() as db:
-        db.execute("BEGIN")
-        applications = db.execute("SELECT * FROM applications")
-    return {"applications": applications}
+        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error,
+                p.first_name, p.last_name, p.email, j.title AS job_title
+            FROM applications a
+            JOIN applicants p ON p.id=a.applicant_id
+            JOIN job_postings j ON j.id=a.job_posting_id
+            ORDER BY a.created_at DESC""").fetchall()
+    return {"applications": [dict(row) for row in rows]}
+
+
+def get_application(application_id):
+    with connect() as db:
+        row = db.execute("""SELECT a.id, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
+                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error,
+                p.id AS applicant_id, p.first_name, p.last_name, p.email, p.phone, p.opted_out,
+                j.title AS job_title
+            FROM applications a
+            JOIN applicants p ON p.id=a.applicant_id
+            JOIN job_postings j ON j.id=a.job_posting_id
+            WHERE a.id=?""", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        messages = db.execute("""SELECT id, direction, type, subject, body, status, generated_by_ai, created_at, sent_at
+            FROM messages WHERE application_id=? ORDER BY created_at, rowid""", (application_id,)).fetchall()
+    result = dict(row)
+    result["opted_out"] = bool(result["opted_out"])
+    result["messages"] = [dict(message, generated_by_ai=bool(message["generated_by_ai"])) for message in messages]
+    return result
+
+
+def approve_reply(application_id, body):
+    """A human approved the reply. Sending rules are checked here, right before sending."""
+    now = time.time()
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT p.email, p.opted_out FROM applications a
+            JOIN applicants p ON p.id=a.applicant_id WHERE a.id=?""", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        reply = db.execute("""SELECT id, subject FROM messages WHERE application_id=? AND type='reply'
+            AND status IN ('draft','held','failed') ORDER BY created_at DESC, rowid DESC LIMIT 1""", (application_id,)).fetchone()
+        if not reply:
+            raise HTTPException(409, "There is no reply waiting for approval")
+        reason = None
+        if row["opted_out"]:
+            reason = "Applicant opted out of messages"
+        elif is_on(db, "automation_paused"):
+            reason = "Sending is paused"
+        if reason:
+            db.execute("UPDATE messages SET body=?, status='held' WHERE id=?", (body, reply["id"]))
+            db.execute("UPDATE applications SET status='approved' WHERE id=?", (application_id,))
+            return {"status": "held", "reason": reason}
+        db.execute("UPDATE messages SET body=?, status='sent', sent_at=? WHERE id=?", (body, now, reply["id"]))
+        db.execute("UPDATE applications SET status='sent' WHERE id=?", (application_id,))
+    if not deliver(reply["id"], row["email"], reply["subject"], body):
+        with connect() as db:
+            db.execute("UPDATE applications SET status='approved' WHERE id=?", (application_id,))
+        return {"status": "failed", "reason": "Email delivery failed"}
+    return {"status": "sent"}
+
+
+def regenerate(application_id):
+    """Throw away the unsent reply and put the application back in the AI queue."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT status FROM applications WHERE id=?", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        if row["status"] == "sent":
+            raise HTTPException(409, "The reply was already sent")
+        db.execute("DELETE FROM messages WHERE application_id=? AND type='reply' AND status!='sent'", (application_id,))
+        db.execute("UPDATE applications SET status='saved', ai_attempts=0, last_error=NULL WHERE id=?", (application_id,))
+    return {"status": "saved"}
+
+
+def set_opt_out(application_id, opted_out):
+    with connect() as db:
+        row = db.execute("SELECT applicant_id FROM applications WHERE id=?", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        db.execute("UPDATE applicants SET opted_out=? WHERE id=?", (1 if opted_out else 0, row["applicant_id"]))
+    return {"opted_out": opted_out}

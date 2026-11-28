@@ -1,48 +1,35 @@
-"""Authenticated WordPress intake and a durable acknowledgment outbox."""
+"""WordPress intake, AI-drafted replies and the HR dashboard API."""
 import asyncio
-import hmac
 import logging
-import os
-
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
+from .controllers.applications import router as applications_router
+from .controllers.settings import router as settings_router
 from .middleware.body_limits import BodyLimit
 from .repositories.DAL import initialize
-from .services.emailing import acknowledgment_worker
-from .controllers.applications import router
-
+from .services.worker import ai_worker
 
 logger = logging.getLogger(__name__)
-
-
-
-
 
 
 @asynccontextmanager
 async def lifespan(app):
     initialize()
-    task = asyncio.create_task(acknowledgment_worker())
+    task = asyncio.create_task(ai_worker())
     yield
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
 
 
-
-
-
 app = FastAPI(title="Recruitment intake", lifespan=lifespan)
-
-
-
-
 app.add_middleware(BodyLimit)
-app.include_router(router)
+app.include_router(applications_router)
+app.include_router(settings_router)
 
 
 @app.exception_handler(RequestValidationError)

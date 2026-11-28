@@ -1,33 +1,71 @@
 import os
-from pathlib import Path
 import sqlite3
+import time
 from contextlib import contextmanager
+from pathlib import Path
+
+from backend.repositories.consts import COMPANY_DESCRIPTION, DEFAULT_SETTINGS, JOBS, KNOWLEDGE
+
+
+def database_path():
+    # Default lives in backend/data (this file is backend/repositories/DAL.py).
+    default = Path(__file__).parent.parent / "data" / "demo.sqlite3"
+    return Path(os.environ.get("DATABASE_PATH", str(default)))
 
 
 def initialize():
     with connect() as db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS job_postings (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL,
+            company_description TEXT NOT NULL DEFAULT '', description TEXT NOT NULL,
+            requirements TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open', created_at REAL NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS applicants (
-            id TEXT PRIMARY KEY, email TEXT NOT NULL, role_id TEXT NOT NULL,
-            first_name TEXT NOT NULL, last_name TEXT NOT NULL, phone TEXT NOT NULL,
-            portfolio TEXT, message TEXT NOT NULL, source TEXT NOT NULL,
-            consent_at REAL NOT NULL, created_at REAL NOT NULL,
-            resume_name TEXT NOT NULL, resume_content BLOB NOT NULL,
-            UNIQUE(email, role_id)
+            id TEXT PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE, phone TEXT NOT NULL DEFAULT '',
+            opted_out INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS acknowledgments (
-            applicant_id TEXT PRIMARY KEY REFERENCES applicants(id),
-            state TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
-            next_attempt REAL NOT NULL DEFAULT 0, lease_until REAL NOT NULL DEFAULT 0,
-            sent_at REAL, last_error TEXT
+        CREATE TABLE IF NOT EXISTS applications (
+            id TEXT PRIMARY KEY,
+            applicant_id TEXT NOT NULL REFERENCES applicants(id),
+            job_posting_id TEXT NOT NULL REFERENCES job_postings(id),
+            status TEXT NOT NULL DEFAULT 'saved',
+            cv_name TEXT NOT NULL, cv_file BLOB NOT NULL, cv_text TEXT NOT NULL DEFAULT '',
+            message TEXT NOT NULL DEFAULT '', portfolio TEXT,
+            consent_at REAL NOT NULL, source TEXT NOT NULL,
+            ai_summary TEXT, ai_category TEXT, match_score INTEGER, match_evidence TEXT,
+            ai_attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+            created_at REAL NOT NULL,
+            UNIQUE(applicant_id, job_posting_id)
         );
+        CREATE TABLE IF NOT EXISTS messages (
+            id TEXT PRIMARY KEY,
+            application_id TEXT NOT NULL REFERENCES applications(id),
+            direction TEXT NOT NULL, type TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+            status TEXT NOT NULL, generated_by_ai INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL, sent_at REAL
+        );
+        CREATE TABLE IF NOT EXISTS company_knowledge (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, content_md TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        for job in JOBS:
+            db.execute(
+                "INSERT OR IGNORE INTO job_postings(id, title, company_description, description, requirements, tags, created_at) VALUES (?,?,?,?,?,?,?)",
+                (job["id"], job["title"], COMPANY_DESCRIPTION, job["description"], job["requirements"], job["tags"], time.time()))
+        for key, value in DEFAULT_SETTINGS.items():
+            db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?,?)", (key, value))
+        if not db.execute("SELECT 1 FROM company_knowledge").fetchone():
+            db.executemany("INSERT INTO company_knowledge(label, content_md) VALUES (?,?)", KNOWLEDGE)
 
 
 @contextmanager
 def connect():
-    path = Path(os.environ.get("DATABASE_PATH", str(
-        Path(__file__).parent / "data" / "applications.sqlite3")))
+    path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path, timeout=20)
     db.row_factory = sqlite3.Row

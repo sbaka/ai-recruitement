@@ -15,9 +15,9 @@
 <main>
 <h1>Apply for a role</h1>
 <p class="intro">A local client website for testing recruitment form integrations.</p>
-<div class="notice">Local demo: submissions and CVs are saved in WordPress. No recruitment backend, AI, or outgoing email is connected. Use test details.</div>
+<div class="notice">Local demo: submissions and CVs are saved in WordPress and sent to the local recruitment backend, which drafts the AI reply for HR. Use test details.</div>
 <div class="form-surface"><?php echo do_shortcode('[contact-form-7 id="' . (int) get_option('northstar_demo_form_id') . '"]'); ?></div>
-<p class="helper">CV formats: PDF, DOC, DOCX. Maximum size: 5 MB. You can submit the same email more than once to test duplicate handling in your platform.</p>
+<p class="helper">CV formats: PDF, DOC, DOCX. Maximum size: 5 MB. You can submit the same email and role more than once to test duplicate handling.</p>
 <footer>WordPress + Contact Form 7 · Client-side fixture</footer>
 </main>
 <?php wp_footer(); ?>

@@ -1,6 +1,8 @@
 # WordPress application integration
 
-This adds a real submission path alongside the existing browser-only React demo. It uses Contact Form 7, a small bridge plugin, and the existing FastAPI backend. No live WordPress site or SMTP account is connected by these source changes.
+This is the real submission path from a client's WordPress site to the recruitment backend. It uses Contact Form 7, a small bridge plugin (`northstar-applications`), and the FastAPI backend in [../backend](../backend/README.md). WordPress only collects the form and forwards it; the backend stores the applicant, drafts the AI reply and sends email after a human approves it (see the [root README](../README.md) for the whole picture).
+
+`../client-demo` is a local WordPress site (Docker) that already has this plugin installed and connected, so you can try the whole flow without setting anything up by hand; its setup is the working example of the steps below. No live client WordPress site or SMTP account is connected by these source changes.
 
 ## Start the backend
 
@@ -11,7 +13,9 @@ From the backend directory in PowerShell:
 Copy-Item .env.example .env
 # Generate a secret and paste it into WORDPRESS_API_KEY in .env:
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
-.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --env-file .env
+# Start from the repository root (the backend is a package):
+cd ..
+backend\.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --env-file backend/.env
 ~~~
 
 Keep the API key on the servers. Use the same secret in WordPress. The supplied placeholder must be replaced. The backend uses SQLite at DATABASE_PATH (relative paths resolve from the working directory); preserve that database across restarts and deploys. For a hosted WordPress site, host this API at a reachable HTTPS address. localhost only works when WordPress and the backend share a host/network. Bind a deployed server appropriately behind your HTTPS reverse proxy.
@@ -33,7 +37,7 @@ For local development over HTTP only, also set NORTHSTAR_ALLOW_HTTP to true. Lea
 
 5. Embed the generated Contact Form 7 shortcode on your careers page. In Additional Settings add acceptance_as_validation: on for inline consent errors. Update the form's consent wording to match the site's privacy information.
 
-The bridge runs after CF7 validation and spam checks, while the temporary uploaded CV still exists. A backend failure aborts CF7 completion and tells the applicant to retry. A successful save skips CF7's own mail for this form so the backend owns acknowledgments. Other CF7 forms retain their normal behavior. Avoid demo_mode: on on the connected form; use the supplied React demo for browser-only testing. Contact Form 7 and any separate storage plugin retain their own settings and may store additional copies.
+The bridge runs after CF7 validation and spam checks, while the temporary uploaded CV still exists. A backend failure aborts CF7 completion and tells the applicant to retry. A successful save skips CF7's own mail for this form so the backend owns acknowledgments. Other CF7 forms retain their normal behavior. Avoid demo_mode: on on the connected form; to test without a live site, use `../client-demo`. Contact Form 7 and any separate storage plugin retain their own settings and may store additional copies.
 
 ## Adapt an existing form
 
@@ -47,30 +51,26 @@ add_filter('northstar_application_fields', function ($fields, $form) {
 }, 10, 2);
 ~~~
 
-The consent field must submit 1 when accepted (CF7 acceptance does). Use the stable role values product-designer, frontend-engineer, or talent-partner. For a page dedicated to one role, replace the role selector with a hidden role-id field. Update DEFAULT_ROLES in backend/main.py to configure your own vacancies. The API rejects unknown roles.
+The consent field must submit 1 when accepted (CF7 acceptance does). Use the stable role values product-designer, frontend-engineer, or talent-partner. For a page dedicated to one role, replace the role selector with a hidden role-id field. Edit JOBS in backend/repositories/consts.py to configure your own vacancies. They are loaded into the job_postings table at backend startup: a new id is added, but changing an existing job in a database that already exists has no effect (reset the demo database with python -m backend.seed --reset). The API rejects unknown roles, so the form's role values must match these ids.
 
 For another form plugin, call northstar_forward_application($payload) from its validated server-side submission hook. The JSON payload uses first_name, last_name, email, role_id, phone, portfolio, message, consent (boolean), source, resume_name, and resume_base64. The helper returns a result or WP_Error. Do not call it from public JavaScript or include the secret in a page.
 
 ## Applicant records and duplicates
 
-POST /api/applications requires Authorization: Bearer <secret>. It returns 201 with status created or 200 with status duplicate, plus applicant_id and acknowledgment state. Email is trimmed, validated, and lowercased. A UNIQUE(email, role_id) constraint and transaction enforce one application per email and vacancy even during concurrent requests. Different vacancies may receive separate applications. Changed CVs submitted for the same email and role do not overwrite an existing application. After a network timeout, retrying safely returns the existing record.
+POST /api/applications requires Authorization: Bearer <secret>. It returns 201 with status created or 200 with status duplicate, plus applicant_id and acknowledgment state. Email is trimmed, validated, and lowercased. UNIQUE constraints (one applicant per email, one application per applicant and vacancy) and a transaction enforce this even during concurrent requests. Different vacancies may receive separate applications. Changed CVs submitted for the same email and role do not overwrite an existing application. After a network timeout, retrying safely returns the existing record.
 
 Applicant details, consent timestamp, source, CV filename, and CV bytes are saved in the private SQLite database. No public listing or download endpoint is exposed. Documents are limited to 5 MB and checked for the expected PDF, DOC, or DOCX structure; this is format validation, not malware scanning. Requests are capped at 8 MB to accommodate base64 encoding. Field validation errors omit submitted values.
 
-## Automated acknowledgments
+## Acknowledgments and replies
 
-Set SMTP_HOST, SMTP_PORT, SMTP_SECURITY (starttls or ssl), SMTP_FROM, SMTP_USERNAME, SMTP_PASSWORD, and MAIL_MESSAGE_DOMAIN in backend/.env, then restart the backend. plain is available only for a local SMTP test service. Leave SMTP_HOST empty to exercise intake without sending messages.
+Each new application stores one acknowledgment message (a fixed template, not AI) in the same transaction. It is sent immediately when SMTP is configured (SMTP_HOST, SMTP_PORT, SMTP_SECURITY of starttls, ssl or plain, SMTP_FROM, SMTP_USERNAME, SMTP_PASSWORD in backend/.env). With SMTP_HOST empty the message is only recorded and shown in the HR dashboard. If SMTP fails, the message is marked failed and the application is kept. Duplicate submissions do not create more messages. Failures log exception types rather than applicant data.
 
-Each new application inserts one pending acknowledgment in the same transaction. The worker checks every 30 seconds, claims queued work with a recovery lease, sends a plain-text receipt, and marks it sent. SMTP failures retry with exponential delays up to one hour; queued work survives restarts. Duplicate submissions do not enqueue more mail. Failures store exception types rather than applicant data or SMTP responses.
-
-As with any SMTP outbox, a crash after SMTP accepts a message but before the database records success can result in redelivery. Messages reuse a stable Message-ID; SMTP does not guarantee exactly-once delivery. The user-facing success message confirms receipt of the application, not email delivery.
-
-Inspect the applicants and acknowledgments tables with an authorized SQLite client. acknowledgments.state, attempts, next_attempt, and last_error show delivery progress. Do not serve the database or .env as web assets.
+The acknowledgment is sent even when the AI is off or down. The AI drafting and human approval flow that follows is described in [backend/README.md](../backend/README.md). The user-facing success message confirms receipt of the application, not email delivery. Do not serve the database or .env as web assets.
 
 ## Verify
 
-From backend: .\.venv\Scripts\python.exe -m unittest -v test_applications
+From the repository root: backend\.venv\Scripts\python.exe -m unittest discover -s backend/tests -t .
 
-Tests use temporary databases and mocked SMTP, including concurrent duplicates, validation, file size/type checks, authorization, delivery failures, and expired leases. They send no email. To check the live WordPress connection, submit a dedicated test email once, repeat for the same role, and verify there is one applicant and one acknowledgment row. Use a local SMTP catcher before enabling real delivery.
+Tests use temporary databases and mocked SMTP, including concurrent duplicates, validation, file size/type checks, authorization, delivery failures, the AI outage flow and the sending rules. They send no email. The automated tests do not cover the plugin itself. To check the live WordPress connection (for example in `../client-demo`), submit a dedicated test email once, repeat for the same role, and verify there is one applicant, one application and one acknowledgment message. Use a local SMTP catcher before enabling real delivery.
 
 References: [CF7 submission hook](https://contactform7.com/2020/07/28/accessing-user-input-data/), [acceptance fields](https://contactform7.com/acceptance-checkbox/), [CF7 additional settings](https://contactform7.com/additional-settings/).

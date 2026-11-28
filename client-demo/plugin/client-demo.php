@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Local Client Application Form
- * Description: Local-only form fixture. Saves CF7 fields and CVs in WordPress without a recruitment backend.
+ * Description: Local-only form fixture. Saves CF7 fields and CVs in WordPress. The Northstar Application Bridge plugin forwards them to the recruitment backend.
  * Version: 1.0.0
  */
 if (!defined('ABSPATH')) { exit; }
@@ -96,7 +96,7 @@ function client_demo_inbox() {
     $page = max(1, isset($_GET['paged']) ? absint($_GET['paged']) : 1);
     $total = (int) $wpdb->get_var("SELECT COUNT(*) FROM $table");
     $rows = $wpdb->get_results($wpdb->prepare("SELECT id, submission_uuid, email, role_id, payload, resume_name, saved_at FROM $table ORDER BY id DESC LIMIT 20 OFFSET %d", ($page - 1) * 20));
-    echo '<div class="wrap"><h1>Demo applications</h1><p>Saved in the client WordPress database. No backend or AI is connected. Repeat submissions are deliberately retained so you can test duplicate detection in your platform.</p>';
+    echo '<div class="wrap"><h1>Demo applications</h1><p>Saved in the client WordPress database. The Northstar bridge plugin also forwards each submission to the recruitment backend, which detects duplicates (same email and role). Repeat submissions are deliberately kept here.</p>';
     echo '<p><a href="' . esc_url(home_url('/')) . '">Open application form</a> · Total submissions: ' . esc_html($total) . '</p>';
     echo '<table class="widefat striped"><thead><tr><th>Local ID / source UUID</th><th>Applicant</th><th>Role</th><th>Saved (UTC)</th><th>CV</th></tr></thead><tbody>';
     foreach ($rows as $row) {

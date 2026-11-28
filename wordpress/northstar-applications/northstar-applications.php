@@ -55,6 +55,8 @@ final class Northstar_CF7_Bridge {
         $payload = array();
         foreach (array('first_name', 'last_name', 'email', 'role_id', 'phone', 'portfolio', 'message') as $key) {
             $value = $submission->get_posted_data($fields[$key]);
+            // CF7 returns a single-select field (the role) as a one-item array.
+            if (is_array($value) && count($value) === 1) { $value = reset($value); }
             // Multi-value fields are rejected rather than silently joined.
             $payload[$key] = is_scalar($value) ? trim((string) $value) : '';
         }

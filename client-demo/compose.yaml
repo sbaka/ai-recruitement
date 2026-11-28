@@ -26,9 +26,12 @@ services:
       WORDPRESS_CONFIG_EXTRA: |
         define('WP_ENVIRONMENT_TYPE', 'local');
         define('DISALLOW_FILE_EDIT', true);
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - site:/var/www/html
       - ./plugin:/var/www/html/wp-content/plugins/client-demo:ro
+      - ../wordpress/northstar-applications:/var/www/html/wp-content/plugins/northstar-applications:ro
       - ./uploads.ini:/usr/local/etc/php/conf.d/demo-uploads.ini:ro
     depends_on:
       db:
@@ -42,9 +45,13 @@ services:
       WP_CLI_CACHE_DIR: /tmp/wp-cli-cache
       DEMO_ADMIN_USER: demo
       DEMO_ADMIN_PASSWORD: local-demo-password
+      # Connects the bridge plugin to the backend. Start with: --env-file backend/.env (see README).
+      NORTHSTAR_API_URL: ${NORTHSTAR_API_URL:-http://host.docker.internal:8000}
+      NORTHSTAR_API_KEY: ${WORDPRESS_API_KEY:-}
     volumes:
       - site:/var/www/html
       - ./plugin:/var/www/html/wp-content/plugins/client-demo:ro
+      - ../wordpress/northstar-applications:/var/www/html/wp-content/plugins/northstar-applications:ro
       - ./setup.sh:/demo/setup.sh:ro
       - ./seed.php:/demo/seed.php:ro
       - ../wordpress/northstar-applications/form-template.txt:/demo/form-template.txt:ro
