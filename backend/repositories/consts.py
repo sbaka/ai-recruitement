@@ -29,12 +29,20 @@ JOBS = [
     },
 ]
 
-COMPANY_DESCRIPTION = "Northstar is a fictional product company of about 60 people building hiring software."
+COMPANY_NAME = "OnePeak"
+COMPANY_DESCRIPTION = "OnePeak is a small digital agency that designs and builds websites, web apps and AI-powered tools for its clients."
+
+# Labels of the three notes edited in Company settings. The AI reads every note in company_knowledge.
+ABOUT_LABEL = "About the company"
+VALUES_LABEL = "Company values"
+PROCESS_LABEL = "Hiring process"
+LEGACY_ABOUT_LABEL = "About Northstar"
 
 # Short markdown notes the AI is allowed to use. Edit freely.
 KNOWLEDGE = [
-    ("About Northstar", "Northstar builds hiring software. About 60 people, remote-first in Europe, with a Paris hub."),
-    ("Hiring process", "1. Application review (about 5 business days).\n2. Intro call (30 min).\n3. Skills interview.\n4. Team interview.\n5. Offer.\nNever promise a salary, start date or outcome in an email."),
+    (ABOUT_LABEL, "OnePeak is a small digital agency. We design and build websites, web applications and AI-powered tools for our clients, from first idea to launch and ongoing support. We are a small, remote-friendly team and work directly with the people we build for."),
+    (VALUES_LABEL, "- Craft: we care about the details and ship work we are proud of.\n- Clarity: plain language, honest timelines, no jargon.\n- Ownership: everyone takes responsibility for their work from start to finish.\n- Respect for candidates: every applicant gets a considerate, timely answer."),
+    (PROCESS_LABEL, "1. Application review (about 5 business days).\n2. Intro call (30 min).\n3. Skills interview.\n4. Team interview.\n5. Offer.\nNever promise a salary, start date or outcome in an email."),
 ]
 
 DEFAULT_SETTINGS = {"ai_enabled": "true", "automation_paused": "false", "show_demo_data": "true"}

@@ -5,6 +5,7 @@ from backend.dependencies.auth import require_key
 from backend.models.workflows import JobStatusIn
 import time
 from backend.repositories.DAL import connect
+from backend.repositories.consts import ABOUT_LABEL, LEGACY_ABOUT_LABEL, PROCESS_LABEL, VALUES_LABEL
 from backend.services.ai import mock_reply, mock_review
 
 router = APIRouter(prefix="/api/workspace",
@@ -32,16 +33,17 @@ def workspace():
             "SELECT id, title, description, requirements, tags, status, closed_by_workflow_id, closed_at FROM job_postings ORDER BY created_at, id")]
         notes = {row["label"]: row["content_md"] for row in db.execute(
             "SELECT label, content_md FROM company_knowledge ORDER BY id")}
-    return {"jobs": jobs, "knowledge": {"about": notes.get("About Northstar", ""), "values": notes.get("Company values", ""), "hiring_process": notes.get("Hiring process", "")}}
+    return {"jobs": jobs, "knowledge": {"about": notes.get(ABOUT_LABEL, ""), "values": notes.get(VALUES_LABEL, ""), "hiring_process": notes.get(PROCESS_LABEL, "")}}
 
 
 @router.put("/knowledge")
 def save_knowledge(data: KnowledgeIn):
     with connect() as db:
-        for label, content in [("About Northstar", data.about), ("Company values", data.values), ("Hiring process", data.hiring_process)]:
+        for label, content in [(ABOUT_LABEL, data.about), (VALUES_LABEL, data.values), (PROCESS_LABEL, data.hiring_process)]:
             db.execute("DELETE FROM company_knowledge WHERE label=?", (label,))
             db.execute(
                 "INSERT INTO company_knowledge(label, content_md) VALUES (?,?)", (label, content))
+        db.execute("DELETE FROM company_knowledge WHERE label=?", (LEGACY_ABOUT_LABEL,))
     return workspace()
 
 

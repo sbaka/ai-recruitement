@@ -270,5 +270,5 @@ def mock_reply(item):
     return {
         "reply": ("Hi " + item["first_name"] + ",\n\nThank you for applying for " + item["job_title"] +
                   ". We received your application and the team will review it within about 5 business days. "
-                  "If there is a next step, we will contact you.\n\nBest regards,\nThe Northstar team"),
+                  "If there is a next step, we will contact you.\n\nBest regards,\nThe OnePeak team"),
     }

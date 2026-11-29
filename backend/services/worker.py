@@ -35,8 +35,10 @@ def process_pending():
                OR (a.reply_status='pending' AND a.reply_attempts=0 AND a.reply_error IS NULL)
                OR (a.insights_status='pending' AND a.insights_attempts=0 AND a.insights_error IS NULL)
             ORDER BY a.created_at LIMIT 10""")]
-        knowledge = "\n\n".join("## " + row["label"] + "\n" + row["content_md"]
-            for row in db.execute("SELECT label, content_md FROM company_knowledge"))
+        # Blank notes are skipped so the AI never sees an empty heading.
+        knowledge = "\n\n".join("## " + row["label"] + "\n" + row["content_md"].strip()
+            for row in db.execute("SELECT label, content_md FROM company_knowledge ORDER BY id")
+            if row["content_md"].strip())
     completed = 0
     for item in pending:
         for task, (attempts, error) in TASKS.items():

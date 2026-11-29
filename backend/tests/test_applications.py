@@ -65,6 +65,19 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(process_pending(), 1)
         return application_id
 
+    def test_saved_company_notes_reach_review_and_reply_prompts_without_blank_sections(self):
+        data = {"about": "OnePeak builds web apps.", "values": "   ", "hiring_process": "Review in five days"}
+        self.assertEqual(self.call("PUT", "/api/workspace/knowledge", json=data).status_code, 200)
+        self.post()
+        seen = []
+        with patch("backend.services.worker.review_candidate", side_effect=lambda item, knowledge: seen.append(knowledge) or mock_review(item)):
+            self.assertEqual(process_pending(), 1)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("## About the company\nOnePeak builds web apps.", seen[0])
+        self.assertIn("## Hiring process\nReview in five days", seen[0])
+        self.assertNotIn("Company values", seen[0])
+        self.assertNotIn("Northstar", seen[0])
+
     def test_workspace_knowledge_persists_and_reaches_worker(self):
         response = self.call("GET", "/api/workspace")
         self.assertEqual(response.status_code, 200)
