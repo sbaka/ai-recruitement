@@ -13,11 +13,12 @@ def get_settings():
             "ai_enabled": is_on(db, "ai_enabled"),
             "automation_paused": is_on(db, "automation_paused"),
             "ai_mode": mode(),
+            "show_demo_data": is_on(db, "show_demo_data"),
         }
 
 
 def update_settings(data):
     with connect() as db:
         for key, value in data.model_dump(exclude_none=True).items():
-            db.execute("UPDATE settings SET value=? WHERE key=?", ("true" if value else "false", key))
+            db.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, "true" if value else "false"))
     return get_settings()

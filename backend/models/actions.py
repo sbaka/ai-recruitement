@@ -17,3 +17,5 @@ class SettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ai_enabled: Optional[bool] = None
     automation_paused: Optional[bool] = None
+
+    show_demo_data: Optional[bool] = None

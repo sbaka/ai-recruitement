@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from .controllers.applications import router as applications_router
 from .controllers.settings import router as settings_router
+from .controllers.workspace import router as workspace_router
 from .middleware.body_limits import BodyLimit
 from .repositories.DAL import initialize
 from .services.worker import ai_worker
@@ -30,6 +31,7 @@ app = FastAPI(title="Recruitment intake", lifespan=lifespan)
 app.add_middleware(BodyLimit)
 app.include_router(applications_router)
 app.include_router(settings_router)
+app.include_router(workspace_router)
 
 
 @app.exception_handler(RequestValidationError)

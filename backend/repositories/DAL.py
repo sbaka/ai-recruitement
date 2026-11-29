@@ -53,6 +53,17 @@ def initialize():
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(applications)")}
+        if "next_ai_attempt_at" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN next_ai_attempt_at REAL")
+        if "message_review_status" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN message_review_status TEXT NOT NULL DEFAULT 'not_assessed'")
+        if "message_review_reason" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN message_review_reason TEXT NOT NULL DEFAULT ''")
+        # Legacy queued retries must never restart when the service is reloaded.
+        db.execute("""UPDATE applications SET status='failed', next_ai_attempt_at=NULL, last_error=COALESCE(last_error, 'ai_interrupted')
+            WHERE status='saved' AND (ai_attempts>0 OR last_error IS NOT NULL)""")
+        db.execute("UPDATE applications SET next_ai_attempt_at=NULL WHERE next_ai_attempt_at IS NOT NULL")
         for job in JOBS:
             db.execute(
                 "INSERT OR IGNORE INTO job_postings(id, title, company_description, description, requirements, tags, created_at) VALUES (?,?,?,?,?,?,?)",

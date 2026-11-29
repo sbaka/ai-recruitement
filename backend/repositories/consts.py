@@ -37,4 +37,4 @@ KNOWLEDGE = [
     ("Hiring process", "1. Application review (about 5 business days).\n2. Intro call (30 min).\n3. Skills interview.\n4. Team interview.\n5. Offer.\nNever promise a salary, start date or outcome in an email."),
 ]
 
-DEFAULT_SETTINGS = {"ai_enabled": "true", "automation_paused": "false"}
+DEFAULT_SETTINGS = {"ai_enabled": "true", "automation_paused": "false", "show_demo_data": "true"}

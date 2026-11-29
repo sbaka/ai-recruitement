@@ -1,10 +1,12 @@
 from fastapi import APIRouter, Depends, Response
+from pathlib import Path
+from urllib.parse import quote
 
 from backend.dependencies.auth import require_key
 from backend.models.actions import ApproveIn, OptOutIn
 from backend.models.application import Application
 from backend.services.applications import (
-    approve_reply, create_application, get_application, get_applications, regenerate, set_opt_out)
+    approve_reply, create_application, get_application, get_applications, get_resume, regenerate, set_opt_out)
 
 router = APIRouter(prefix="/api/applications", dependencies=[Depends(require_key)])
 
@@ -39,3 +41,15 @@ def regenerate_draft(application_id: str):
 @router.post("/{application_id}/opt-out")
 def opt_out(application_id: str, data: OptOutIn):
     return set_opt_out(application_id, data.opted_out)
+
+
+@router.get("/{application_id}/resume")
+def resume(application_id: str):
+    name, content = get_resume(application_id)
+    suffix = Path(name).suffix.lower()
+    types = {".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+    disposition = "inline" if suffix == ".pdf" else "attachment"
+    return Response(content, media_type=types.get(suffix, "application/octet-stream"), headers={
+        "Content-Disposition": disposition + "; filename*=UTF-8''" + quote(name, safe=""),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })

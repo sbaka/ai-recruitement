@@ -14,6 +14,7 @@ from backend.repositories.consts import MAX_CV
 from backend.services.cv import extract_text
 from backend.services.emailing import send_email
 from backend.services.settings import is_on
+from backend.services.ai_errors import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -101,19 +102,20 @@ def create_application(data):
 
 def get_applications():
     with connect() as db:
-        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error,
+        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status,
                 p.first_name, p.last_name, p.email, j.title AS job_title
             FROM applications a
             JOIN applicants p ON p.id=a.applicant_id
             JOIN job_postings j ON j.id=a.job_posting_id
-            ORDER BY a.created_at DESC""").fetchall()
+            WHERE (? OR a.source != 'demo-seed')
+            ORDER BY a.created_at DESC""", (is_on(db, "show_demo_data"),)).fetchall()
     return {"applications": [dict(row) for row in rows]}
 
 
 def get_application(application_id):
     with connect() as db:
         row = db.execute("""SELECT a.id, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
-                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error,
+                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason,
                 p.id AS applicant_id, p.first_name, p.last_name, p.email, p.phone, p.opted_out,
                 j.title AS job_title
             FROM applications a
@@ -126,6 +128,10 @@ def get_application(application_id):
             FROM messages WHERE application_id=? ORDER BY created_at, rowid""", (application_id,)).fetchall()
     result = dict(row)
     result["opted_out"] = bool(result["opted_out"])
+    result["message_review"] = {"status": result["message_review_status"], "flagged": result["message_review_status"] == "needs_review",
+        "reason": "AI flagged this message for review" if result["message_review_status"] == "needs_review" else None,
+        "explanation": result["message_review_reason"] or None}
+    result["ai_error"] = describe_error(result["last_error"], result["status"], result["ai_attempts"], result["next_ai_attempt_at"])
     result["messages"] = [dict(message, generated_by_ai=bool(message["generated_by_ai"])) for message in messages]
     return result
 
@@ -171,7 +177,7 @@ def regenerate(application_id):
         if row["status"] == "sent":
             raise HTTPException(409, "The reply was already sent")
         db.execute("DELETE FROM messages WHERE application_id=? AND type='reply' AND status!='sent'", (application_id,))
-        db.execute("UPDATE applications SET status='saved', ai_attempts=0, last_error=NULL WHERE id=?", (application_id,))
+        db.execute("UPDATE applications SET status='saved', ai_attempts=0, last_error=NULL, next_ai_attempt_at=NULL WHERE id=?", (application_id,))
     return {"status": "saved"}
 
 
@@ -182,3 +188,11 @@ def set_opt_out(application_id, opted_out):
             raise HTTPException(404, "Application not found")
         db.execute("UPDATE applicants SET opted_out=? WHERE id=?", (1 if opted_out else 0, row["applicant_id"]))
     return {"opted_out": opted_out}
+
+
+def get_resume(application_id):
+    with connect() as db:
+        row = db.execute("SELECT cv_name, cv_file FROM applications WHERE id=?", (application_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Application not found")
+    return row["cv_name"], bytes(row["cv_file"])

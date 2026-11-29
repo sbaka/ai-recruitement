@@ -93,3 +93,7 @@ Environment variables are listed in `.env.example`: `WORDPRESS_API_KEY`, `DATABA
 From the repo root: `backend\.venv\Scripts\python.exe -m unittest discover -s backend/tests -t .` (20 tests; no network, no real email).
 
 Demo shortcuts (not production): the dashboard shares the integration key, there is no per-user login, and inbound email is not implemented.
+
+### AI retry policy
+
+Each queued application gets one AI attempt. Failures stop immediately and require the dashboard’s **Retry drafting** button for another attempt. There are no automatic retries or scheduled retries. Existing queued retries are cancelled on startup; new applications still receive their initial draft when AI drafting is enabled.
