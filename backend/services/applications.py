@@ -17,6 +17,7 @@ from backend.services.emailing import send_email
 from backend.services.settings import is_on
 from backend.services.ai_errors import describe_error
 from backend.services.scoring import application_scoring, message_assessment
+from backend.services.workflows import run_workflows
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +102,13 @@ def create_application(data):
                       VALUES (?,?,?,?,?,?,?,?,?)""", (ack_id, application_id, "out", "ack", subject, body, "sent", now, now))
     # A fixed template, not AI: the applicant gets a confirmation even when the AI is off.
     deliver(ack_id, email, subject, body)
+    run_workflows(application_id, "application_received")
     return {"status": "created", "applicant_id": applicant_id, "application_id": application_id, "acknowledgment": "sent"}
 
 
 def get_applications():
     with connect() as db:
-        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status, a.message_review_score, a.message, a.review_status, a.reply_status,
+        rows = db.execute("""SELECT a.id, a.hr_flag_reason, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status, a.message_review_score, a.message, a.review_status, a.reply_status,
                 p.first_name, p.last_name, p.email, j.title AS job_title
             FROM applications a
             JOIN applicants p ON p.id=a.applicant_id
@@ -126,7 +128,7 @@ def get_applications():
 
 def get_application(application_id):
     with connect() as db:
-        row = db.execute("""SELECT a.id, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
+        row = db.execute("""SELECT a.id, a.hr_flag_reason, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
                 a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.cv_insights, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason, a.message_review_score, a.review_status, a.reply_status, a.reply_attempts, a.reply_error, a.insights_status, a.insights_attempts, a.insights_error,
                 p.id AS applicant_id, p.first_name, p.last_name, p.email, p.phone, p.opted_out,
                 j.title AS job_title

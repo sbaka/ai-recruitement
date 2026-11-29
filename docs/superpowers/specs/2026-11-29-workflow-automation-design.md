@@ -1,6 +1,6 @@
 # Workflow automation for the recruitment app: design
 
-Status: draft, awaiting approval. Date: 2026-11-29.
+Status: implemented; UI revised with the user during the build. Date: 2026-11-29.
 
 ## Intent
 
@@ -94,7 +94,7 @@ New columns, added with the existing guarded `ALTER TABLE` pattern: on `applicat
 
 ### Dashboard
 
-A new "Automations" page: a list of workflows (name, posting, on/off switch, last run, count of runs), and an editor built from stacked steps rather than a canvas. The editor has a trigger picker, then a vertical list of steps with "If … Then … Else" blocks and action cards, each with its own fields. A "Start from example" button pre-fills the motivating workflow. Below the editor is the run log with expandable per-step results and a "Test on an application" dry run. The Job postings page gains a "Reopen" button for closed postings, and applications show the flag badge. Existing dashboard styling and UI components are reused.
+The Automations list lives at `/dashboard/automations`, with name, posting, trigger, on/off switch, last run and run count. Selecting a workflow opens its own editor route at `/dashboard/automations/{id}`; `/new` starts a workflow. The editor fills the workspace with a scrollable canvas, compact numbered condition/action nodes, connector add buttons, visible Then/Else branches and zoom controls; the navigation becomes an icon rail while editing. Clicking a node opens a shadcn Drawer to configure it alongside the canvas on desktop (a modal drawer on mobile); Add node opens the same drawer to choose and configure a new node. Drawer changes are applied to the panel, then saved at workflow level. A Start from example button pre-fills the motivating workflow. Editor, Runs and Simulate tabs keep editing, per-step run history and side-effect-free testing on the workflow page. Back to workflows returns to the list. Unsaved workflow changes block navigation unless discarded. Job postings can be closed or reopened, and applications show the HR flag badge and filter. Existing dashboard styling and UI components are reused.
 
 ## Decided by the user
 
@@ -105,7 +105,7 @@ A new "Automations" page: a list of workflows (name, posting, on/off switch, las
 ## Calls made by the assistant (open to correction)
 
 - Emails default to "draft for HR approval"; automatic sending is a per-step switch.
-- The editor is stacked steps, not a canvas. The definition is stored as a tree, so a canvas could be added later without migrating data.
+- Revised during implementation by the user: workflows list → separate workflow editor route → node configuration in a shadcn Drawer → save, view runs, simulate, and return to the list. The definition remains a tree; nodes are arranged automatically, without drag-and-drop.
 - The meeting link is a fixed URL typed into the step. There is no calendar integration.
 - "70%" means the combined score of 70 or more out of 100.
 - "X persons" counts applications that scored at or above the threshold, regardless of whether they accepted the meeting.

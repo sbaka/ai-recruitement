@@ -53,6 +53,32 @@ def initialize():
         );
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """)
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS workflows (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+            job_posting_id TEXT REFERENCES job_postings(id), trigger TEXT NOT NULL,
+            definition TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            deleted_at REAL
+        );
+        CREATE TABLE IF NOT EXISTS workflow_runs (
+            id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),
+            application_id TEXT NOT NULL REFERENCES applications(id), trigger TEXT NOT NULL,
+            status TEXT NOT NULL, log TEXT NOT NULL DEFAULT '[]',
+            snapshot TEXT NOT NULL, started_at REAL NOT NULL, finished_at REAL,
+            UNIQUE(workflow_id, application_id, trigger)
+        );
+        CREATE INDEX IF NOT EXISTS workflow_runs_recent ON workflow_runs(started_at DESC);
+        """)
+        db.execute("UPDATE workflow_runs SET status='failed', finished_at=?, log=json_insert(log, '$[#]', json_object('status','failed','result','Interrupted; no automatic retry')) WHERE status='running'", (time.time(),))
+        for table, additions in [
+            ('applications', [('hr_flag_reason', 'TEXT')]),
+            ('job_postings', [('closed_by_workflow_id', 'TEXT'), ('closed_at', 'REAL')]),
+        ]:
+            existing = {row['name'] for row in db.execute('PRAGMA table_info(' + table + ')')}
+            for name, definition in additions:
+                if name not in existing:
+                    db.execute('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition)
+        db.execute("UPDATE messages SET status='failed' WHERE type='workflow' AND status='sending'")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(applications)")}
         if "next_ai_attempt_at" not in columns:
             db.execute("ALTER TABLE applications ADD COLUMN next_ai_attempt_at REAL")

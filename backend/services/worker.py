@@ -10,6 +10,7 @@ from backend.repositories.DAL import connect
 from backend.services.ai import review_candidate, draft_reply, extract_insights
 from backend.services.ai_errors import error_code
 from backend.services.settings import is_on
+from backend.services.workflows import run_workflows
 
 logger = logging.getLogger(__name__)
 WORKER_SECONDS = 3
@@ -72,6 +73,8 @@ def process_pending():
                         db.execute("""INSERT INTO messages(id, application_id, direction, type, subject, body, status, generated_by_ai, created_at)
                             VALUES (?,?,?,?,?,?,?,?,?)""", (str(uuid.uuid4()), item["id"], "out", "reply", "Your application for " + item["job_title"], result["reply"], "draft", 1, time.time()))
                         db.execute("UPDATE applications SET reply_status='completed', reply_error=NULL, status='drafted' WHERE id=?", (item["id"],))
+                if task == "review":
+                    run_workflows(item["id"], "review_completed")
                 completed += 1
             except Exception as exc:
                 code = error_code(exc)
