@@ -6,7 +6,7 @@ from backend.dependencies.auth import require_key
 from backend.models.actions import ApproveIn, OptOutIn
 from backend.models.application import Application
 from backend.services.applications import (
-    approve_reply, create_application, get_application, get_applications, get_resume, regenerate, queue_review, set_opt_out)
+    approve_reply, create_application, get_application, get_applications, get_resume, regenerate, queue_insights, queue_review, set_opt_out)
 
 router = APIRouter(prefix="/api/applications", dependencies=[Depends(require_key)])
 
@@ -58,6 +58,11 @@ def resume(application_id: str):
 @router.post("/{application_id}/review")
 def review_candidate(application_id: str):
     return queue_review(application_id)
+
+
+@router.post("/{application_id}/insights")
+def extract_cv_insights(application_id: str):
+    return queue_insights(application_id)
 
 
 @router.post("/{application_id}/generate-reply")

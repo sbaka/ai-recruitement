@@ -48,7 +48,7 @@ ERRORS = {
     "ai_timeout": ("AI took too long to respond", "The request timed out. Retry manually when ready.", False),
     "ai_connection": ("Cannot connect to the AI service", "Check the AI service connection. Retry manually when ready.", False),
     "ai_unavailable": ("AI service is unavailable", "The provider could not complete the request. Retry manually when ready.", False),
-    "ai_invalid_response": ("AI returned unreadable output", "The response could not be used safely. We will request a new draft.", False),
+    "ai_invalid_response": ("AI returned unreadable output", "The response could not be used safely. Retry manually when ready.", False),
     "ai_unknown": ("AI processing could not finish", "The request could not be completed. Try again or contact your administrator if this continues.", False),
 }
 LEGACY_CODES = {"JSONDecodeError": "ai_invalid_response", "KeyError": "ai_invalid_response", "ValueError": "ai_invalid_response", "TypeError": "ai_invalid_response", "AIConfigError": "ai_configuration", "HTTPStatusError": "ai_unavailable", "ConnectError": "ai_connection", "ReadTimeout": "ai_timeout", "TimeoutException": "ai_timeout"}

@@ -60,6 +60,18 @@ def initialize():
             db.execute("ALTER TABLE applications ADD COLUMN message_review_status TEXT NOT NULL DEFAULT 'not_assessed'")
         if "message_review_reason" not in columns:
             db.execute("ALTER TABLE applications ADD COLUMN message_review_reason TEXT NOT NULL DEFAULT ''")
+        if "message_review_score" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN message_review_score INTEGER CHECK(message_review_score BETWEEN 0 AND 100)")
+        if "cv_insights" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN cv_insights TEXT")
+        # CV insights are their own queued job, so they own their status, attempts and error.
+        # Existing rows default to 'idle' (not queued); a stored result counts as completed.
+        if "insights_status" not in columns:
+            db.execute("ALTER TABLE applications ADD COLUMN insights_status TEXT NOT NULL DEFAULT 'idle'")
+            db.execute("UPDATE applications SET insights_status='completed' WHERE cv_insights IS NOT NULL")
+        for name, definition in [("insights_attempts", "INTEGER NOT NULL DEFAULT 0"), ("insights_error", "TEXT")]:
+            if name not in columns:
+                db.execute("ALTER TABLE applications ADD COLUMN " + name + " " + definition)
         if "review_status" not in columns:
             db.execute("ALTER TABLE applications ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending'")
             db.execute("UPDATE applications SET review_status='completed' WHERE ai_summary IS NOT NULL AND status IN ('drafted','approved','sent')")
@@ -70,6 +82,8 @@ def initialize():
         db.execute("UPDATE applications SET reply_status='completed' WHERE reply_status='idle' AND EXISTS (SELECT 1 FROM messages WHERE application_id=applications.id AND type='reply' AND status IN ('draft','held','failed'))")
         db.execute("UPDATE applications SET review_status='failed', last_error=COALESCE(last_error, 'ai_interrupted') WHERE review_status='running'")
         db.execute("UPDATE applications SET reply_status='failed', reply_error='ai_interrupted' WHERE reply_status='running'")
+        db.execute("UPDATE applications SET insights_status='failed', insights_error=COALESCE(insights_error, 'ai_interrupted') WHERE insights_status='running'")
+        db.execute("UPDATE applications SET insights_status='failed' WHERE insights_status='pending' AND (insights_attempts>0 OR insights_error IS NOT NULL)")
         # Legacy queued retries must never restart when the service is reloaded.
         db.execute("""UPDATE applications SET status='failed', next_ai_attempt_at=NULL, last_error=COALESCE(last_error, 'ai_interrupted')
             WHERE status='saved' AND (ai_attempts>0 OR last_error IS NOT NULL)""")

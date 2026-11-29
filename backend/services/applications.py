@@ -1,6 +1,7 @@
 import base64
 import binascii
 import io
+import json
 import logging
 import time
 import uuid
@@ -15,6 +16,7 @@ from backend.services.cv import extract_text
 from backend.services.emailing import send_email
 from backend.services.settings import is_on
 from backend.services.ai_errors import describe_error
+from backend.services.scoring import application_scoring, message_assessment
 
 logger = logging.getLogger(__name__)
 
@@ -84,11 +86,13 @@ def create_application(data):
         if existing:
             return {"status": "duplicate", "applicant_id": applicant_id, "application_id": existing["id"], "acknowledgment": "sent"}
         # The application is saved first. The AI draft happens later, so an AI outage never loses an application.
+        # The review and the CV insights are queued as separate jobs ('insights_status' starts pending
+        # here, 'review_status' by its column default), so neither can block the other.
         db.execute("""INSERT INTO applications(id, applicant_id, job_posting_id, cv_name, cv_file, cv_text, message,
-                      portfolio, consent_at, source, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""", (
+                      portfolio, consent_at, source, created_at, insights_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (
             application_id, applicant_id, data.role_id, data.resume_name, content,
             extract_text(data.resume_name, content), data.message,
-            str(data.portfolio) if data.portfolio else None, now, data.source, now))
+            str(data.portfolio) if data.portfolio else None, now, data.source, now, "pending"))
         subject = "We received your application"
         body = ("Hi " + data.first_name + ",\n\nThank you for applying for " + job["title"] +
                 ". We received your application. Our team will review it and contact you if there is a next step.\n\n"
@@ -102,20 +106,28 @@ def create_application(data):
 
 def get_applications():
     with connect() as db:
-        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status, a.review_status, a.reply_status,
+        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status, a.message_review_score, a.message, a.review_status, a.reply_status,
                 p.first_name, p.last_name, p.email, j.title AS job_title
             FROM applications a
             JOIN applicants p ON p.id=a.applicant_id
             JOIN job_postings j ON j.id=a.job_posting_id
             WHERE (? OR a.source != 'demo-seed')
             ORDER BY a.created_at DESC""", (is_on(db, "show_demo_data"),)).fetchall()
-    return {"applications": [dict(row) for row in rows]}
+    applications = []
+    for row in rows:
+        item = dict(row)
+        item["scoring"] = application_scoring(item)
+        item["message_review_status"], _ = message_assessment(item["message"], item["message_review_status"], item["message_review_score"])
+        item.pop("message")
+        item.pop("message_review_score")
+        applications.append(item)
+    return {"applications": applications}
 
 
 def get_application(application_id):
     with connect() as db:
         row = db.execute("""SELECT a.id, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
-                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason, a.review_status, a.reply_status, a.reply_attempts, a.reply_error,
+                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.cv_insights, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason, a.message_review_score, a.review_status, a.reply_status, a.reply_attempts, a.reply_error, a.insights_status, a.insights_attempts, a.insights_error,
                 p.id AS applicant_id, p.first_name, p.last_name, p.email, p.phone, p.opted_out,
                 j.title AS job_title
             FROM applications a
@@ -127,12 +139,20 @@ def get_application(application_id):
         messages = db.execute("""SELECT id, direction, type, subject, body, status, generated_by_ai, created_at, sent_at
             FROM messages WHERE application_id=? ORDER BY created_at, rowid""", (application_id,)).fetchall()
     result = dict(row)
+    result["cv_insights"] = json.loads(result["cv_insights"]) if result["cv_insights"] else None
     result["opted_out"] = bool(result["opted_out"])
-    result["message_review"] = {"status": result["message_review_status"], "flagged": result["message_review_status"] == "needs_review",
-        "reason": "AI flagged this message for review" if result["message_review_status"] == "needs_review" else None,
+    result["scoring"] = application_scoring(result)
+    effective_status, effective_score = message_assessment(result["message"], result["message_review_status"], result["message_review_score"])
+    inconsistent_message = bool(result["message"].strip()) and result["message_review_status"] == "not_provided"
+    result["message_review_status"] = effective_status
+    result["message_review"] = {"status": effective_status, "flagged": effective_status == "needs_review",
+        "score": effective_score,
+        "inconsistent": inconsistent_message,
+        "reason": "Message assessment needs review" if inconsistent_message else "AI flagged this message for review" if effective_status == "needs_review" else None,
         "explanation": result["message_review_reason"] or None}
     result["ai_error"] = describe_error(result["last_error"], result["status"], result["ai_attempts"], result["next_ai_attempt_at"])
     result["reply_ai_error"] = describe_error(result["reply_error"], "failed", result["reply_attempts"])
+    result["insights_ai_error"] = describe_error(result["insights_error"], "failed", result["insights_attempts"])
     result["messages"] = [dict(message, generated_by_ai=bool(message["generated_by_ai"])) for message in messages]
     return result
 
@@ -196,6 +216,21 @@ def queue_review(application_id):
             raise HTTPException(409, "A candidate review is already queued or running")
         db.execute("UPDATE applications SET review_status='pending', ai_attempts=0, last_error=NULL, next_ai_attempt_at=NULL WHERE id=?", (application_id,))
     return {"status": "pending", "task": "review"}
+
+
+def queue_insights(application_id):
+    """Queue only the CV insights; the review, score and reply are never touched.
+
+    A failed run keeps the previous result, so retrying can never make the panel emptier."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT insights_status FROM applications WHERE id=?", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        if row["insights_status"] in ("pending", "running"):
+            raise HTTPException(409, "CV insights are already queued or being extracted")
+        db.execute("UPDATE applications SET insights_status='pending', insights_attempts=0, insights_error=NULL WHERE id=?", (application_id,))
+    return {"status": "pending", "task": "insights"}
 
 
 def set_opt_out(application_id, opted_out):

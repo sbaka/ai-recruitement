@@ -138,13 +138,19 @@ class DemoTests(unittest.TestCase):
     def test_ai_message_assessment_is_persisted_without_an_extra_call(self):
         application_id = self.post(dict(self.data, message="An essay unrelated to the job.")).json()["application_id"]
         result = mock_review({"first_name": "Alex", "job_title": "Designer", "requirements": "Figma", "cv_text": "Figma"})
-        result["message_review"] = {"status": "needs_review", "reason": "The essay discusses a different topic and does not address the role."}
+        result["message_review"] = {"status": "needs_review", "score": 12, "reason": "The essay discusses a different topic and does not address the role."}
         with patch("backend.services.worker.review_candidate", return_value=result) as draft:
             self.assertEqual(process_pending(), 1)
             self.assertEqual(draft.call_count, 1)
         detail = self.call("GET", "/api/applications/" + application_id).json()
         self.assertTrue(detail["message_review"]["flagged"])
         self.assertEqual(detail["message_review"]["status"], "needs_review")
+        self.assertEqual(detail["message_review"]["score"], 12)
+        self.assertEqual(self.application(application_id)["message_review_score"], 12)
+        expected_score = (detail["match_score"] * 70 + 12 * 30 + 50) // 100
+        self.assertEqual(detail["scoring"]["score"], expected_score)
+        listed = self.call("GET", "/api/applications").json()["applications"][0]
+        self.assertEqual(listed["scoring"], detail["scoring"])
         self.assertIn("different topic", detail["message_review"]["explanation"])
         self.assertEqual(self.call("GET", "/api/applications").json()["applications"][0]["message_review_status"], "needs_review")
 
@@ -153,6 +159,63 @@ class DemoTests(unittest.TestCase):
         detail = self.call("GET", "/api/applications/" + application_id).json()
         self.assertFalse(detail["message_review"]["flagged"])
         self.assertEqual(detail["message_review"]["status"], "not_assessed")
+        self.assertIsNone(detail["message_review"]["score"])
+
+    def test_parser_validates_message_relevance_scores(self):
+        import json
+        from backend.services.ai_errors import AIResponseError
+        data = {"summary": "Summary", "category": "strong_match", "match_score": 90, "match_evidence": "Evidence"}
+        for score in [0, 12, 90, 100, None]:
+            review = {"status": "relevant", "score": score, "reason": "Message relates to this application."}
+            expected = dict(review, status="needs_review") if score is not None and score < 50 else review
+            self.assertEqual(parse_reply(json.dumps(dict(data, message_review=review)))["message_review"], expected)
+        for score in [-1, 101, True, "90", 1.5, float("nan"), [], {}]:
+            with self.subTest(score=score), self.assertRaises(AIResponseError):
+                parse_reply(json.dumps(dict(data, message_review={"status": "relevant", "score": score, "reason": "Reason"})))
+        for status in ["not_provided", "not_assessed"]:
+            with self.subTest(status=status), self.assertRaises(AIResponseError):
+                parse_reply(json.dumps(dict(data, message_review={"status": status, "score": 80, "reason": "Reason"})))
+            review = {"status": status, "score": None, "reason": "No assessment available."}
+            self.assertEqual(parse_reply(json.dumps(dict(data, message_review=review)))["message_review"], review)
+
+    def test_message_score_migration_preserves_existing_application(self):
+        application_id = self.post().json()["application_id"]
+        with connect() as db:
+            db.execute("ALTER TABLE applications DROP COLUMN message_review_score")
+            db.execute("ALTER TABLE applications DROP COLUMN cv_insights")
+        initialize()
+        initialize()
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["first_name"], "Alex")
+        self.assertIsNone(detail["message_review"]["score"])
+        self.assertIsNone(detail["cv_insights"])
+
+    def test_legacy_present_message_cannot_show_no_message_provided(self):
+        application_id = self.post(dict(self.data, message="bla bla bla blabla")).json()["application_id"]
+        with connect() as db:
+            db.execute("UPDATE applications SET message_review_status='not_provided', message_review_reason='The message is filler text.', match_score=90 WHERE id=?", (application_id,))
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["message_review"]["status"], "needs_review")
+        self.assertTrue(detail["message_review"]["flagged"])
+        self.assertTrue(detail["message_review"]["inconsistent"])
+        self.assertIn("filler", detail["message_review"]["explanation"])
+        self.assertIsNone(detail["scoring"]["score"])
+        listed = self.call("GET", "/api/applications").json()["applications"][0]
+        self.assertEqual(listed["message_review_status"], "needs_review")
+        self.assertTrue(listed["scoring"]["message_flagged"])
+
+    def test_failed_review_preserves_previous_message_score(self):
+        application_id = self.post(dict(self.data, message="I am interested in this role.")).json()["application_id"]
+        result = mock_review({"cv_text": "Figma", "requirements": "Figma"})
+        result["message_review"] = {"status": "relevant", "score": 92, "reason": "The message introduces interest in the role."}
+        with patch("backend.services.worker.review_candidate", return_value=result):
+            self.assertEqual(process_pending(), 1)
+        self.call("POST", "/api/applications/" + application_id + "/review")
+        with patch("backend.services.worker.review_candidate", side_effect=RuntimeError("Review failed")):
+            self.assertEqual(process_pending(), 0)
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["review_status"], "failed")
+        self.assertEqual(detail["message_review"]["score"], 92)
 
     def test_parser_validates_ai_message_assessments(self):
         import json
@@ -414,8 +477,131 @@ class DemoTests(unittest.TestCase):
             self.assertEqual(mode(), "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
         self.assertEqual(post.call_args.args[0], "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["headers"], {"Authorization": "Bearer token"})
-        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 2048)
+        self.assertEqual(post.call_args.kwargs["json"]["max_tokens"], 4096)
         self.assertEqual(post.call_args.kwargs["json"]["response_format"], {"type": "json_object"})
+
+    # --- CV insights are their own job: they can never block the assessment -------
+
+    def insights(self):
+        from backend.tests.test_cv_insights import sample_insights
+        return sample_insights()
+
+    def test_cv_insights_are_a_separate_job_with_their_own_status(self):
+        application_id = self.post().json()["application_id"]
+        self.assertEqual(self.call("GET", "/api/applications/" + application_id).json()["insights_status"], "pending")
+        with patch("backend.services.worker.extract_insights", return_value=self.insights()) as extract:
+            self.assertEqual(process_pending(), 2)  # the review and the insights, each its own task
+            self.assertEqual(extract.call_count, 1)
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["review_status"], "completed")
+        self.assertEqual(detail["insights_status"], "completed")
+        self.assertEqual(detail["cv_insights"], self.insights())
+        self.assertIsNone(detail["insights_ai_error"])
+
+    def test_failed_cv_insights_never_block_the_review(self):
+        from backend.services.ai_errors import AIResponseError
+        application_id = self.post().json()["application_id"]
+        with patch("backend.services.worker.extract_insights", side_effect=AIResponseError("private response")):
+            self.assertEqual(process_pending(), 1)
+        response = self.call("GET", "/api/applications/" + application_id)
+        detail = response.json()
+        self.assertEqual(detail["review_status"], "completed")
+        self.assertEqual(detail["status"], "reviewed")
+        self.assertIsNone(detail["ai_error"])
+        self.assertIsNotNone(detail["match_score"])
+        self.assertEqual(detail["insights_status"], "failed")
+        self.assertEqual(detail["insights_ai_error"]["code"], "ai_invalid_response")
+        self.assertIsNone(detail["cv_insights"])
+        self.assertNotIn("private response", response.text)
+
+    def test_failed_review_never_blocks_cv_insights(self):
+        from backend.services.ai_errors import AIResponseError
+        application_id = self.post().json()["application_id"]
+        with patch("backend.services.worker.review_candidate", side_effect=AIResponseError("bad")), \
+                patch("backend.services.worker.extract_insights", return_value=self.insights()):
+            self.assertEqual(process_pending(), 1)
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["review_status"], "failed")
+        self.assertEqual(detail["insights_status"], "completed")
+        self.assertEqual(detail["cv_insights"], self.insights())
+
+    def test_insights_can_be_retried_alone_and_keep_the_previous_result(self):
+        from backend.services.ai_errors import AIResponseError
+        application_id = self.post().json()["application_id"]
+        with patch("backend.services.worker.extract_insights", return_value=self.insights()):
+            process_pending()
+        before = self.application(application_id)
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/insights").json(), {"status": "pending", "task": "insights"})
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/insights").status_code, 409)
+        with patch("backend.services.worker.extract_insights", side_effect=AIResponseError("bad")):
+            self.assertEqual(process_pending(), 0)
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["insights_status"], "failed")
+        self.assertEqual(detail["cv_insights"], self.insights())  # a failed retry keeps the last good result
+        after = self.application(application_id)
+        for column in ("review_status", "reply_status", "status", "ai_summary", "match_score", "ai_attempts", "last_error"):
+            self.assertEqual(after[column], before[column], column)
+        self.assertEqual(self.call("POST", "/api/applications/missing/insights").status_code, 404)
+
+    def test_insights_migration_marks_existing_results_completed(self):
+        application_id = self.post().json()["application_id"]
+        with connect() as db:
+            db.execute("UPDATE applications SET cv_insights=? WHERE id=?", ('{"gaps": []}', application_id))
+            for column in ("insights_status", "insights_attempts", "insights_error"):
+                db.execute("ALTER TABLE applications DROP COLUMN " + column)
+        initialize()
+        initialize()
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["insights_status"], "completed")
+        self.assertEqual(detail["cv_insights"], {"gaps": []})
+
+    def test_review_does_not_ask_for_or_depend_on_cv_insights(self):
+        item = {"first_name": "A", "job_title": "J", "requirements": "r", "message": "", "cv_text": "cv"}
+        # A model that still returns a broken insights block must not fail the review.
+        reply = '{"summary": "S", "category": "strong_match", "match_score": 80, "match_evidence": "e", "message_review": {"status": "not_provided", "score": null, "reason": "none"}, "cv_insights": {"nonsense": true}}'
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": reply}}]}
+        with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response) as post:
+            result = review_candidate(item, "notes")
+        self.assertEqual(result["match_score"], 80)
+        self.assertNotIn("cv_insights", result)
+        self.assertNotIn("cv_insights", post.call_args.kwargs["json"]["messages"][0]["content"])
+
+    def test_every_ai_prompt_asks_for_english_output(self):
+        from backend.services import ai
+        for name in ("REVIEW_PROMPT", "INSIGHTS_PROMPT", "REPLY_PROMPT"):
+            with self.subTest(prompt=name):
+                self.assertIn("English", getattr(ai, name))
+        # Verbatim excerpts cannot be translated or the source check would fail.
+        self.assertIn("evidence excerpts stay in the original language", ai.INSIGHTS_PROMPT)
+
+    def test_extract_insights_is_its_own_request_and_checks_the_cv(self):
+        import json
+        from backend.services.ai import extract_insights
+        from backend.services.ai_errors import AIResponseError
+        insights = self.insights()
+        insights["gaps"][0]["evidence"] = ""  # a gap is something the CV lacks, so it has no quote
+        insights["latest_activity"]["evidence"] = "Engineer, 2024-Present"  # the model typed a hyphen for the CV's en dash
+        item = {"first_name": "A", "job_title": "J", "requirements": "r", "message": "I am excited about the role",
+                "cv_text": "5 years of professional experience. Engineer, 2024" + chr(0x2013) + "Present. Task board built with React."}
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": json.dumps({"cv_insights": insights})}}]}
+        with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response) as post:
+            result = extract_insights(item)
+            self.assertEqual(result["gaps"][0]["evidence"], "")
+            self.assertEqual(post.call_count, 1)
+            self.assertIn("cv_insights", post.call_args.kwargs["json"]["messages"][0]["content"])
+            self.assertNotIn("match_score", post.call_args.kwargs["json"]["messages"][0]["content"])
+            # Filler text can make a model loop: cap the answer, and bound the message it is shown.
+            self.assertLessEqual(post.call_args.kwargs["json"]["max_tokens"], 1500)
+            long_message = dict(item, message="bla " * 2000)
+            with self.assertRaises(AIResponseError):  # its sentiment quote is not in the shortened message
+                extract_insights(long_message)
+            sent = post.call_args.kwargs["json"]["messages"][1]["content"]
+            self.assertLess(len(sent), 1500 + len(item["cv_text"]) + 200)
+            item["cv_text"] = "A CV that never mentions those facts"
+            with self.assertRaises(AIResponseError):
+                extract_insights(item)
 
     def test_real_ai_without_endpoint_fails_clearly_and_explicit_url_wins(self):
         item = {"first_name": "A", "job_title": "J", "requirements": "r", "message": "", "cv_text": "cv"}
