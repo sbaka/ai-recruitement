@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.dependencies.auth import require_key
 from backend.repositories.DAL import connect
-from backend.services.ai import mock_reply
+from backend.services.ai import mock_reply, mock_review
 
 router = APIRouter(prefix="/api/workspace",
                    dependencies=[Depends(require_key)])
@@ -50,6 +50,7 @@ def simulate(data: SimulationIn):
             "SELECT title, requirements FROM job_postings WHERE id=?", (data.role_id,)).fetchone()
     if not job:
         raise HTTPException(422, "Choose an existing job posting")
-    result = mock_reply({"first_name": data.first_name,
-                        "job_title": job["title"], "requirements": job["requirements"], "cv_text": data.cv_text})
+    item = {"first_name": data.first_name,
+                        "job_title": job["title"], "requirements": job["requirements"], "cv_text": data.cv_text}
+    result = {**mock_review(item), **mock_reply(item)}
     return {**result, "mode": "mock", "persisted": False}

@@ -5,7 +5,7 @@ import time
 import uuid
 
 from backend.repositories.DAL import connect, database_path, initialize
-from backend.services.ai import mock_reply
+from backend.services.ai import mock_reply, mock_review
 
 CVS = {
     "sofia": ["Sofia Rossi - Senior Product Designer", "Milan, Italy", "",
@@ -93,7 +93,8 @@ def seed_demo_data():
             job = db.execute("SELECT title, requirements FROM job_postings WHERE id=?", (role,)).fetchone()
             application_id = str(uuid.uuid4())
             cv_text = "\n".join(CVS[cv])
-            result = mock_reply({"first_name": first, "job_title": job["title"], "requirements": job["requirements"], "cv_text": cv_text})
+            item = {"first_name": first, "job_title": job["title"], "requirements": job["requirements"], "cv_text": cv_text}
+            result = {**mock_review(item), **mock_reply(item)}
             db.execute("""INSERT INTO applications(id, applicant_id, job_posting_id, status, cv_name, cv_file, cv_text,
                 message, consent_at, source, ai_summary, ai_category, match_score, match_evidence, created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
@@ -102,6 +103,7 @@ def seed_demo_data():
             db.execute("""INSERT INTO messages(id, application_id, direction, type, subject, body, status, generated_by_ai, created_at)
                 VALUES (?,?,?,?,?,?,?,?,?)""", (str(uuid.uuid4()), application_id, "out", "reply",
                 "Your application for " + job["title"], result["reply"], "draft", 1, now))
+            db.execute("UPDATE applications SET review_status='completed', reply_status='completed' WHERE id=?", (application_id,))
         print(first, last, "created (mock draft, no email sent)")
 
 

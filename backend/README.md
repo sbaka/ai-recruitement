@@ -97,3 +97,7 @@ Demo shortcuts (not production): the dashboard shares the integration key, there
 ### AI retry policy
 
 Each queued application gets one AI attempt. Failures stop immediately and require the dashboard’s **Retry drafting** button for another attempt. There are no automatic retries or scheduled retries. Existing queued retries are cancelled on startup; new applications still receive their initial draft when AI drafting is enabled.
+
+### Separate AI tasks
+
+New applications queue candidate review only. `POST /api/applications/{id}/review` explicitly reruns the summary, evidence and message assessment without touching replies. `POST /api/applications/{id}/generate-reply` creates an email draft without rescoring or re-reviewing the applicant. The legacy `/regenerate` route now queues reply generation only. Both tasks make at most one provider attempt per queue request, keep their own errors, and require manual retry. Existing drafts are retained if regeneration fails; nothing is sent until approval.

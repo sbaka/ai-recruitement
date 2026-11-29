@@ -102,7 +102,7 @@ def create_application(data):
 
 def get_applications():
     with connect() as db:
-        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status,
+        rows = db.execute("""SELECT a.id, a.status, a.created_at, a.ai_category, a.match_score, a.last_error, a.source, a.message_review_status, a.review_status, a.reply_status,
                 p.first_name, p.last_name, p.email, j.title AS job_title
             FROM applications a
             JOIN applicants p ON p.id=a.applicant_id
@@ -115,7 +115,7 @@ def get_applications():
 def get_application(application_id):
     with connect() as db:
         row = db.execute("""SELECT a.id, a.status, a.created_at, a.cv_name, a.message, a.portfolio, a.source,
-                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason,
+                a.ai_summary, a.ai_category, a.match_score, a.match_evidence, a.ai_attempts, a.last_error, a.next_ai_attempt_at, a.message_review_status, a.message_review_reason, a.review_status, a.reply_status, a.reply_attempts, a.reply_error,
                 p.id AS applicant_id, p.first_name, p.last_name, p.email, p.phone, p.opted_out,
                 j.title AS job_title
             FROM applications a
@@ -132,6 +132,7 @@ def get_application(application_id):
         "reason": "AI flagged this message for review" if result["message_review_status"] == "needs_review" else None,
         "explanation": result["message_review_reason"] or None}
     result["ai_error"] = describe_error(result["last_error"], result["status"], result["ai_attempts"], result["next_ai_attempt_at"])
+    result["reply_ai_error"] = describe_error(result["reply_error"], "failed", result["reply_attempts"])
     result["messages"] = [dict(message, generated_by_ai=bool(message["generated_by_ai"])) for message in messages]
     return result
 
@@ -141,10 +142,12 @@ def approve_reply(application_id, body):
     now = time.time()
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("""SELECT p.email, p.opted_out FROM applications a
+        row = db.execute("""SELECT p.email, p.opted_out, a.reply_status FROM applications a
             JOIN applicants p ON p.id=a.applicant_id WHERE a.id=?""", (application_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Application not found")
+        if row["reply_status"] in ("pending", "running"):
+            raise HTTPException(409, "A new reply is being generated. Wait before approving it.")
         reply = db.execute("""SELECT id, subject FROM messages WHERE application_id=? AND type='reply'
             AND status IN ('draft','held','failed') ORDER BY created_at DESC, rowid DESC LIMIT 1""", (application_id,)).fetchone()
         if not reply:
@@ -159,26 +162,40 @@ def approve_reply(application_id, body):
             db.execute("UPDATE applications SET status='approved' WHERE id=?", (application_id,))
             return {"status": "held", "reason": reason}
         db.execute("UPDATE messages SET body=?, status='sent', sent_at=? WHERE id=?", (body, now, reply["id"]))
-        db.execute("UPDATE applications SET status='sent' WHERE id=?", (application_id,))
+        db.execute("UPDATE applications SET status='sent', reply_status='sent' WHERE id=?", (application_id,))
     if not deliver(reply["id"], row["email"], reply["subject"], body):
         with connect() as db:
-            db.execute("UPDATE applications SET status='approved' WHERE id=?", (application_id,))
+            db.execute("UPDATE applications SET status='approved', reply_status='completed' WHERE id=?", (application_id,))
         return {"status": "failed", "reason": "Email delivery failed"}
     return {"status": "sent"}
 
 
 def regenerate(application_id):
-    """Throw away the unsent reply and put the application back in the AI queue."""
+    """Queue only a message draft. Candidate review and existing drafts are preserved."""
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT status FROM applications WHERE id=?", (application_id,)).fetchone()
+        row = db.execute("SELECT status, reply_status FROM applications WHERE id=?", (application_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Application not found")
         if row["status"] == "sent":
             raise HTTPException(409, "The reply was already sent")
-        db.execute("DELETE FROM messages WHERE application_id=? AND type='reply' AND status!='sent'", (application_id,))
-        db.execute("UPDATE applications SET status='saved', ai_attempts=0, last_error=NULL, next_ai_attempt_at=NULL WHERE id=?", (application_id,))
-    return {"status": "saved"}
+        if row["reply_status"] in ("pending", "running"):
+            raise HTTPException(409, "A reply is already queued or being generated")
+        db.execute("UPDATE applications SET reply_status='pending', reply_attempts=0, reply_error=NULL WHERE id=?", (application_id,))
+    return {"status": "pending", "task": "reply"}
+
+
+def queue_review(application_id):
+    """Queue only a candidate review; never modify messages or reply state."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT review_status FROM applications WHERE id=?", (application_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Application not found")
+        if row["review_status"] in ("pending", "running"):
+            raise HTTPException(409, "A candidate review is already queued or running")
+        db.execute("UPDATE applications SET review_status='pending', ai_attempts=0, last_error=NULL, next_ai_attempt_at=NULL WHERE id=?", (application_id,))
+    return {"status": "pending", "task": "review"}
 
 
 def set_opt_out(application_id, opted_out):

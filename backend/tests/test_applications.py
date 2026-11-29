@@ -11,7 +11,7 @@ from backend.main import app
 from backend.models.application import Application
 from backend.repositories.consts import MAX_BODY
 from backend.repositories.DAL import connect, initialize
-from backend.services.ai import AIConfigError, base_url, draft_reply, mode, parse_reply, mock_reply
+from backend.services.ai import AIConfigError, base_url, draft_reply, review_candidate, mode, parse_review as parse_reply, mock_reply, mock_review
 from backend.services.applications import create_application
 from backend.services.worker import process_pending
 
@@ -23,9 +23,12 @@ class DemoTests(unittest.TestCase):
                                            "SMTP_HOST": "", "SMTP_FROM": "", "AI_API_KEY": ""})
         self.env.start()
         initialize()
-        self.mock_ai = patch("backend.services.worker.draft_reply", side_effect=lambda item, knowledge: mock_reply(item))
+        self.mock_ai = patch("backend.services.worker.review_candidate", side_effect=lambda item, knowledge: mock_review(item))
         self.mock_ai.start()
         self.addCleanup(self.mock_ai.stop)
+        self.mock_drafts = patch("backend.services.worker.draft_reply", side_effect=lambda item, knowledge: mock_reply(item))
+        self.mock_drafts.start()
+        self.addCleanup(self.mock_drafts.stop)
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer " + os.environ["WORDPRESS_API_KEY"]}
         self.data = {"first_name": "Alex", "last_name": "Morgan", "email": "Alex@example.com", "role_id": "product-designer",
@@ -57,6 +60,8 @@ class DemoTests(unittest.TestCase):
 
     def submit_and_draft(self):
         application_id = self.post().json()["application_id"]
+        self.assertEqual(process_pending(), 1)
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/generate-reply").status_code, 200)
         self.assertEqual(process_pending(), 1)
         return application_id
 
@@ -132,9 +137,9 @@ class DemoTests(unittest.TestCase):
 
     def test_ai_message_assessment_is_persisted_without_an_extra_call(self):
         application_id = self.post(dict(self.data, message="An essay unrelated to the job.")).json()["application_id"]
-        result = mock_reply({"first_name": "Alex", "job_title": "Designer", "requirements": "Figma", "cv_text": "Figma"})
+        result = mock_review({"first_name": "Alex", "job_title": "Designer", "requirements": "Figma", "cv_text": "Figma"})
         result["message_review"] = {"status": "needs_review", "reason": "The essay discusses a different topic and does not address the role."}
-        with patch("backend.services.worker.draft_reply", return_value=result) as draft:
+        with patch("backend.services.worker.review_candidate", return_value=result) as draft:
             self.assertEqual(process_pending(), 1)
             self.assertEqual(draft.call_count, 1)
         detail = self.call("GET", "/api/applications/" + application_id).json()
@@ -152,12 +157,79 @@ class DemoTests(unittest.TestCase):
     def test_parser_validates_ai_message_assessments(self):
         import json
         from backend.services.ai_errors import AIResponseError
-        data = {"summary": "Summary", "category": "strong_match", "match_score": 80, "match_evidence": "Evidence", "reply": "Thank you"}
+        data = {"summary": "Summary", "category": "strong_match", "match_score": 80, "match_evidence": "Evidence"}
         for review in [None, "bad", {"status": "reject", "reason": "Reject"}, {"status": "needs_review", "reason": ""}]:
             with self.assertRaises(AIResponseError):
                 parse_reply(json.dumps(dict(data, message_review=review)))
         review = {"status": "relevant", "reason": "The message explains interest in the role."}
         self.assertEqual(parse_reply(json.dumps(dict(data, message_review=review)))["message_review"], review)
+
+    def test_review_never_generates_a_reply(self):
+        application_id = self.post().json()["application_id"]
+        with patch("backend.services.worker.draft_reply") as draft:
+            self.assertEqual(process_pending(), 1)
+            draft.assert_not_called()
+        row = self.application(application_id)
+        self.assertEqual(row["review_status"], "completed")
+        self.assertEqual(row["reply_status"], "idle")
+        self.assertEqual(self.messages(application_id, "reply"), [])
+
+    def test_reply_generation_never_reviews_the_candidate(self):
+        application_id = self.submit_and_draft()
+        before = self.application(application_id)
+        self.call("POST", "/api/applications/" + application_id + "/generate-reply")
+        with patch("backend.services.worker.review_candidate") as review:
+            self.assertEqual(process_pending(), 1)
+            review.assert_not_called()
+        row = self.application(application_id)
+        for key in ("ai_summary", "match_score", "match_evidence", "message_review_status", "review_status"):
+            self.assertEqual(row[key], before[key])
+
+    def test_rereview_preserves_reply_and_failure_is_independent(self):
+        application_id = self.submit_and_draft()
+        reply = self.messages(application_id, "reply")[0]
+        self.call("POST", "/api/applications/" + application_id + "/review")
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/review").status_code, 409)
+        with patch("backend.services.worker.review_candidate", side_effect=RuntimeError("review failed")), patch("backend.services.worker.draft_reply") as draft:
+            self.assertEqual(process_pending(), 0)
+            self.assertEqual(process_pending(), 0)
+            draft.assert_not_called()
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["review_status"], "failed")
+        self.assertEqual(detail["reply_status"], "completed")
+        self.assertIsNotNone(detail["ai_error"])
+        self.assertIsNone(detail["reply_ai_error"])
+        self.assertEqual(self.messages(application_id, "reply")[0], reply)
+
+    def test_failed_reply_preserves_previous_review_and_draft(self):
+        application_id = self.submit_and_draft()
+        before = self.application(application_id)
+        reply = self.messages(application_id, "reply")[0]
+        self.call("POST", "/api/applications/" + application_id + "/generate-reply")
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/generate-reply").status_code, 409)
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/approve", json={"body": "Hi"}).status_code, 409)
+        with patch("backend.services.worker.draft_reply", side_effect=RuntimeError("reply failed")) as draft:
+            self.assertEqual(process_pending(), 0)
+            self.assertEqual(process_pending(), 0)
+            self.assertEqual(draft.call_count, 1)
+        detail = self.call("GET", "/api/applications/" + application_id).json()
+        self.assertEqual(detail["reply_status"], "failed")
+        self.assertEqual(detail["ai_summary"], before["ai_summary"])
+        self.assertIsNotNone(detail["reply_ai_error"])
+        self.assertIsNone(detail["ai_error"])
+        self.assertEqual(self.messages(application_id, "reply")[0], reply)
+
+    def test_separate_prompts_and_response_contracts(self):
+        from backend.services.ai import parse_reply as parse_message
+        item = {"first_name": "Alex", "job_title": "Engineer", "requirements": "React", "message": "Hello", "cv_text": "PRIVATE_CV_MARKER"}
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": '{"reply":"Hi Alex, thank you for applying."}'}}]}
+        with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response) as post:
+            self.assertEqual(draft_reply(item, "Hiring notes"), {"reply": "Hi Alex, thank you for applying."})
+        prompt = post.call_args.kwargs["json"]["messages"]
+        self.assertNotIn("PRIVATE_CV_MARKER", prompt[1]["content"])
+        self.assertIn("Do not evaluate or score", prompt[0]["content"])
+        self.assertEqual(parse_message('{"reply":"Email only"}'), {"reply": "Email only"})
 
     # --- intake ---------------------------------------------------------------
 
@@ -227,14 +299,14 @@ class DemoTests(unittest.TestCase):
         self.call("PUT", "/api/settings", json={"ai_enabled": True})
         self.assertEqual(process_pending(), 1)
         row = self.application(application_id)
-        self.assertEqual(row["status"], "drafted")
+        self.assertEqual(row["status"], "reviewed")
         self.assertTrue(row["ai_summary"])
         reply = self.messages(application_id, "reply")
-        self.assertEqual([(m["status"], m["generated_by_ai"]) for m in reply], [("draft", 1)])
+        self.assertEqual(reply, [])
 
     def test_ai_failure_stops_until_manual_retry(self):
         application_id = self.post().json()["application_id"]
-        with patch("backend.services.worker.draft_reply", side_effect=RuntimeError("secret detail")) as draft:
+        with patch("backend.services.worker.review_candidate", side_effect=RuntimeError("secret detail")) as draft:
             for _ in range(5):
                 self.assertEqual(process_pending(), 0)
             self.assertEqual(draft.call_count, 1)
@@ -242,27 +314,25 @@ class DemoTests(unittest.TestCase):
         self.assertEqual((row["status"], row["ai_attempts"], row["last_error"]), ("failed", 1, "ai_unknown"))
         self.assertIsNone(row["next_ai_attempt_at"])
         self.assertEqual(process_pending(), 0)
-        self.call("POST", "/api/applications/" + application_id + "/regenerate")
+        self.call("POST", "/api/applications/" + application_id + "/review")
         self.assertEqual(process_pending(), 1)
-        self.assertEqual(self.application(application_id)["status"], "drafted")
+        self.assertEqual(self.application(application_id)["status"], "reviewed")
 
     def test_result_save_failure_does_not_repeat_paid_inference(self):
-        application_id = self.post().json()["application_id"]
-        with patch("backend.services.worker.uuid.uuid4", side_effect=RuntimeError("database result interrupted")):
-            with self.assertRaises(RuntimeError):
-                process_pending()
-        self.assertEqual(self.application(application_id)["ai_attempts"], 1)
+        application_id = self.submit_and_draft()
+        self.call("POST", "/api/applications/" + application_id + "/generate-reply")
+        with patch("backend.services.worker.uuid.uuid4", side_effect=RuntimeError("interrupted save")):
+            process_pending()
+        self.assertEqual(self.application(application_id)["reply_status"], "failed")
         with patch("backend.services.worker.draft_reply") as draft:
             self.assertEqual(process_pending(), 0)
             draft.assert_not_called()
-        initialize()
-        self.assertEqual(self.application(application_id)["last_error"], "ai_interrupted")
 
     def test_legacy_queued_retries_do_not_run_and_are_cancelled_on_startup(self):
         application_id = self.post().json()["application_id"]
         with connect() as db:
             db.execute("UPDATE applications SET status='saved', ai_attempts=2, last_error='ai_timeout', next_ai_attempt_at=1 WHERE id=?", (application_id,))
-        with patch("backend.services.worker.draft_reply") as draft:
+        with patch("backend.services.worker.review_candidate") as draft:
             self.assertEqual(process_pending(), 0)
             draft.assert_not_called()
         initialize()
@@ -282,7 +352,7 @@ class DemoTests(unittest.TestCase):
 
     def test_parse_reply_accepts_fenced_json_and_cleans_values(self):
         text = 'Sure!\n```json\n{"summary": "S", "category": "great", "match_score": 250, "match_evidence": ["a", "b"], "reply": "R"}\n```'
-        self.assertEqual(parse_reply(text), {"summary": "S", "category": "unclear", "match_score": 100, "match_evidence": "- a\n- b", "reply": "R", "message_review": {"status": "not_assessed", "reason": "Message assessment was not returned by this draft."}})
+        self.assertEqual(parse_reply(text), {"summary": "S", "category": "unclear", "match_score": 100, "match_evidence": "- a\n- b", "message_review": {"status": "not_assessed", "reason": "Message assessment was not returned by this draft."}})
         with self.assertRaises(Exception):
             parse_reply("no json here")
 
@@ -306,7 +376,7 @@ class DemoTests(unittest.TestCase):
     def test_parser_rejects_missing_fields_and_invalid_scores(self):
         import json
         from backend.services.ai_errors import AIResponseError
-        valid = {"summary": "Summary", "category": "strong_match", "match_score": 80, "match_evidence": ["Evidence"], "reply": "Thank you"}
+        valid = {"summary": "Summary", "category": "strong_match", "match_score": 80, "match_evidence": ["Evidence"]}
         for key in valid:
             incomplete = dict(valid)
             del incomplete[key]
@@ -329,7 +399,7 @@ class DemoTests(unittest.TestCase):
         response.json.return_value = {"choices": [{"finish_reason": "length", "message": {"content": '{"summary": "unfinished'}}]}
         with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response):
             with self.assertRaises(AITruncatedResponse) as caught:
-                draft_reply(item, "Company notes")
+                review_candidate(item, "Company notes")
         self.assertEqual(error_code(caught.exception), "ai_truncated_response")
 
     def test_real_ai_calls_cloudflare_workers_ai(self):
@@ -340,7 +410,7 @@ class DemoTests(unittest.TestCase):
         item = {"first_name": "A", "job_title": "J", "requirements": "r", "message": "", "cv_text": "cv"}
         env = {"AI_API_KEY": "token", "AI_BASE_URL": "", "AI_MODEL": "", "CLOUDFLARE_ACCOUNT_ID": "abc123"}
         with patch.dict(os.environ, env), patch("backend.services.ai.httpx.post", return_value=response) as post:
-            self.assertEqual(draft_reply(item, "notes")["match_score"], 80)
+            self.assertEqual(review_candidate(item, "notes")["match_score"], 80)
             self.assertEqual(mode(), "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
         self.assertEqual(post.call_args.args[0], "https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["headers"], {"Authorization": "Bearer token"})
@@ -351,7 +421,7 @@ class DemoTests(unittest.TestCase):
         item = {"first_name": "A", "job_title": "J", "requirements": "r", "message": "", "cv_text": "cv"}
         with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "", "CLOUDFLARE_ACCOUNT_ID": ""}):
             with self.assertRaises(AIConfigError):
-                draft_reply(item, "notes")
+                review_candidate(item, "notes")
         with patch.dict(os.environ, {"AI_BASE_URL": "https://example.test/v1/", "CLOUDFLARE_ACCOUNT_ID": "abc123"}):
             self.assertEqual(base_url(), "https://example.test/v1")
 
@@ -362,7 +432,7 @@ class DemoTests(unittest.TestCase):
             response = MagicMock(status_code=status)
             with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response):
                 with self.assertRaises(AIProviderError) as caught:
-                    draft_reply(item, "notes")
+                    review_candidate(item, "notes")
                 self.assertEqual(error_code(caught.exception), code)
                 response.json.assert_not_called()
 
@@ -375,13 +445,13 @@ class DemoTests(unittest.TestCase):
             response.json.return_value = payload
             with patch.dict(os.environ, {"AI_API_KEY": "token", "AI_BASE_URL": "https://example.test/v1"}), patch("backend.services.ai.httpx.post", return_value=response):
                 with self.assertRaises(AIResponseError) as caught:
-                    draft_reply(item, "notes")
+                    review_candidate(item, "notes")
                 self.assertEqual(error_code(caught.exception), "ai_invalid_response")
         self.assertEqual(error_code(httpx.ReadTimeout("private URL")), "ai_timeout")
 
     def test_configuration_failure_stops_retries_and_retry_clears_error(self):
         application_id = self.post().json()["application_id"]
-        with patch("backend.services.worker.draft_reply", side_effect=AIConfigError("private credential detail")):
+        with patch("backend.services.worker.review_candidate", side_effect=AIConfigError("private credential detail")):
             process_pending()
         row = self.application(application_id)
         self.assertEqual(row["status"], "failed")
@@ -391,7 +461,7 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(error["code"], "ai_configuration")
         self.assertFalse(error["retrying"])
         self.assertNotIn("private credential detail", response.text)
-        self.call("POST", "/api/applications/" + application_id + "/regenerate")
+        self.call("POST", "/api/applications/" + application_id + "/review")
         detail = self.call("GET", "/api/applications/" + application_id).json()
         self.assertIsNone(detail["ai_error"])
         self.assertEqual(detail["ai_attempts"], 0)
@@ -399,7 +469,7 @@ class DemoTests(unittest.TestCase):
     def test_invalid_response_never_retries_and_legacy_error_is_readable(self):
         from backend.services.ai_errors import AIResponseError
         application_id = self.post().json()["application_id"]
-        with patch("backend.services.worker.draft_reply", side_effect=AIResponseError("private response")) as draft:
+        with patch("backend.services.worker.review_candidate", side_effect=AIResponseError("private response")) as draft:
             process_pending()
             process_pending()
             self.assertEqual(draft.call_count, 1)
@@ -411,7 +481,7 @@ class DemoTests(unittest.TestCase):
             db.execute("UPDATE applications SET last_error='JSONDecodeError', status='failed' WHERE id=?", (application_id,))
         error = self.call("GET", "/api/applications/" + application_id).json()["ai_error"]
         self.assertFalse(error["retrying"])
-        self.assertEqual(error["title"], "AI returned an unreadable draft")
+        self.assertEqual(error["title"], "AI returned unreadable output")
 
     # --- human review and sending rules ------------------------------------------
 
@@ -444,13 +514,17 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(self.call("POST", url, json={"body": "Hi"}).json(), {"status": "sent"})
         self.assertEqual(self.application(application_id)["status"], "sent")
 
-    def test_regenerate_discards_the_draft_and_requeues(self):
+    def test_regenerate_replaces_only_reply_after_success(self):
         application_id = self.submit_and_draft()
-        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/regenerate").json(), {"status": "saved"})
-        self.assertEqual(self.messages(application_id, "reply"), [])
+        before = self.application(application_id)
+        old_reply = self.messages(application_id, "reply")[0]
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/generate-reply").json(), {"status": "pending", "task": "reply"})
+        self.assertEqual(self.messages(application_id, "reply")[0]["id"], old_reply["id"])
         self.assertEqual(process_pending(), 1)
+        self.assertEqual(self.application(application_id)["ai_summary"], before["ai_summary"])
+        self.assertNotEqual(self.messages(application_id, "reply")[0]["id"], old_reply["id"])
         self.call("POST", "/api/applications/" + application_id + "/approve", json={"body": "Hi"})
-        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/regenerate").status_code, 409)
+        self.assertEqual(self.call("POST", "/api/applications/" + application_id + "/generate-reply").status_code, 409)
 
     def test_detail_returns_messages_and_unknown_id_is_404(self):
         application_id = self.submit_and_draft()

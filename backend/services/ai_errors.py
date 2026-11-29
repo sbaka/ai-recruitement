@@ -40,16 +40,16 @@ def error_code(exc):
 
 
 ERRORS = {
-    "ai_interrupted": ("Drafting was interrupted", "The previous attempt did not finish. Retry manually when ready.", False),
-    "ai_truncated_response": ("AI draft was cut short", "The provider reached its output limit. Retry manually when ready.", False),
+    "ai_interrupted": ("AI processing was interrupted", "The previous attempt did not finish. Retry manually when ready.", False),
+    "ai_truncated_response": ("AI response was cut short", "The provider reached its output limit. Retry manually when ready.", False),
     "ai_auth": ("AI access was denied", "Ask your administrator to check the AI provider credentials and permissions.", False),
     "ai_configuration": ("AI setup needs attention", "Ask your administrator to check the AI credentials, endpoint and model, then retry.", False),
     "ai_rate_limit": ("AI request limit reached", "The provider is receiving too many requests. Wait before retrying manually.", False),
     "ai_timeout": ("AI took too long to respond", "The request timed out. Retry manually when ready.", False),
     "ai_connection": ("Cannot connect to the AI service", "Check the AI service connection. Retry manually when ready.", False),
     "ai_unavailable": ("AI service is unavailable", "The provider could not complete the request. Retry manually when ready.", False),
-    "ai_invalid_response": ("AI returned an unreadable draft", "The response could not be used safely. We will request a new draft.", False),
-    "ai_unknown": ("AI drafting could not finish", "The request could not be completed. Try again or contact your administrator if this continues.", False),
+    "ai_invalid_response": ("AI returned unreadable output", "The response could not be used safely. We will request a new draft.", False),
+    "ai_unknown": ("AI processing could not finish", "The request could not be completed. Try again or contact your administrator if this continues.", False),
 }
 LEGACY_CODES = {"JSONDecodeError": "ai_invalid_response", "KeyError": "ai_invalid_response", "ValueError": "ai_invalid_response", "TypeError": "ai_invalid_response", "AIConfigError": "ai_configuration", "HTTPStatusError": "ai_unavailable", "ConnectError": "ai_connection", "ReadTimeout": "ai_timeout", "TimeoutException": "ai_timeout"}
 
