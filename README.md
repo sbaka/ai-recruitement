@@ -58,14 +58,20 @@ AI-generated replies require human approval. Workflow email steps default to dra
 | [wordpress](wordpress/README.md) | Contact Form 7 bridge plugin that forwards applications to the API |
 | [client-demo](client-demo/README.md) | Local WordPress and MariaDB fixture managed with Docker Compose |
 
-```text
-WordPress form -> bridge plugin -> FastAPI -> SQLite
-                                      |
-                                  AI worker
-                                      |
-                              recruiter dashboard
-                                      |
-                            approved reply -> SMTP
+```mermaid
+flowchart TD
+    Applicant[Applicant] --> Form[WordPress application form]
+    Form --> Bridge[Contact Form 7 bridge plugin]
+    Bridge --> API[FastAPI backend]
+    API --> DB[(SQLite)]
+    DB --> Worker[AI worker]
+    Worker --> Results[Candidate review and CV insights]
+    Results --> DB
+    HR[Recruiter dashboard] <-->|Review applications and request drafts| API
+    API --> Approval{Reply approved?}
+    Approval -->|Yes| Rules{Sending allowed?}
+    Rules -->|Yes| Email[SMTP delivery or local message record]
+    Rules -->|No| Held[Hold reply]
 ```
 
 Application storage does not depend on AI availability. Review, reply generation, and CV insights run as separate tasks. Failed AI tasks need a manual retry in the dashboard.
