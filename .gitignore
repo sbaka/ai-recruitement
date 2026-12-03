@@ -1,0 +1,42 @@
+# Secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Dependencies and build output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+dist/
+dist-ssr/
+.tanstack/
+.output/
+
+# Local applicant data
+*.sqlite*
+*.db
+*.db-*
+/backend/data/
+/backend/repositories/data/
+
+# Editor, assistant and scratch files
+.vscode/
+.idea/
+.impeccable/
+.tmp/
+*.log
+.DS_Store
+Thumbs.db
+
+# Internal notes and generated packages
+/frontend/DESIGN.md
+/frontend/PRODUCT.md
+/docs/superpowers/
+/docs/upwork-screenshots/*.zip
+/wordpress/northstar-applications.zip

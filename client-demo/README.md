@@ -11,7 +11,7 @@ docker compose --env-file backend/.env -f client-demo/compose.yaml up -d
 docker compose --env-file backend/.env -f client-demo/compose.yaml logs -f setup
 ~~~
 
-`--env-file backend/.env` hands the shared API key to setup. Only `WORDPRESS_API_KEY` reaches the containers; the other values in that file are not used. In VS Code, the launch configuration "Client WordPress (Docker, :8080)" runs these two commands, and "Full demo" starts the backend, the dashboard and WordPress together.
+`--env-file backend/.env` hands the shared API key to setup. Only `WORDPRESS_API_KEY` reaches the containers; the other values in that file are not used.
 
 Wait for setup to report "Backend connected". If it prints a WARNING instead, the key was missing or too short: the form still saves submissions locally but does not reach the backend. First startup downloads WordPress, MariaDB, and Contact Form 7. Later starts reuse the database, WordPress installation, form, and saved applications. Setup is idempotent and does not reset existing form edits. A failed first setup can be retried by running the same `up -d` command again.
 
@@ -81,15 +81,3 @@ Files:
 - sample-cv.pdf: fictional test CV for manual submissions.
 
 References: [WordPress Docker setup](https://docs.docker.com/reference/samples/wordpress/), [CF7 temporary file behavior](https://contactform7.com/file-uploading-and-attachment/).
-
-## Verified locally
-
-Checked against the running Docker stack and the backend:
-
-- Setup activates both plugins and writes the four constants; the API key is not printed in the setup log.
-- A form submission with a CV through Contact Form 7's REST endpoint created an application in the backend (source `wordpress:cf7:5`, CV text extracted, AI draft generated), with the role sent correctly from the single-select field.
-- Repeating the same email and role returned the "already applied" message, and the backend kept one application.
-- A submission without a CV was rejected by the form and never reached the backend.
-- The backend was reachable from the container while listening only on 127.0.0.1.
-
-Not tested: a browser submission (the REST endpoint was used), the backend-down error message, real SMTP, and a real AI provider.

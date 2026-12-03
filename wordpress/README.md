@@ -2,11 +2,11 @@
 
 This is the real submission path from a client's WordPress site to the recruitment backend. It uses Contact Form 7, a small bridge plugin (`northstar-applications`), and the FastAPI backend in [../backend](../backend/README.md). WordPress only collects the form and forwards it; the backend stores the applicant, drafts the AI reply and sends email after a human approves it (see the [root README](../README.md) for the whole picture).
 
-`../client-demo` is a local WordPress site (Docker) that already has this plugin installed and connected, so you can try the whole flow without setting anything up by hand; its setup is the working example of the steps below. No live client WordPress site or SMTP account is connected by these source changes.
+`../client-demo` is a local WordPress site (Docker) that already has this plugin installed and connected, so you can try the whole flow without setting anything up by hand; its setup is the working example of the steps below. The fixture runs locally and records messages unless you configure SMTP.
 
 ## Start the backend
 
-From the backend directory in PowerShell:
+Create the virtual environment using the [root setup guide](../README.md), then run from the backend directory in PowerShell:
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
